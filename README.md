@@ -48,6 +48,10 @@ This add-on is one piece of [XRPL Building Blocks](https://github.com/Ledger-bui
 
 **Status:** this is the core, not the finished building. It's tested hard but not yet audited by an outside firm. Use it on Testnet first. Ideas, issues and forks are welcome.
 
+## How this was built
+
+This project was built with AI assistance: the code, tests and attack rounds were written with Anthropic's Claude, directed and reviewed by the maintainer. Every claim in this README is backed by a test you can run yourself with `npm test`. That's the point: you shouldn't have to trust who wrote it, only what the tests show.
+
 ## License
 
 Apache-2.0. See `LICENSE`.
