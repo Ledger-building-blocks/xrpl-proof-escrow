@@ -22,7 +22,7 @@ Nothing here makes fraud impossible. The goal is to make it expensive, slow, vis
 
 ## Attacks we ran, and what we fixed
 
-Sixty-two rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
+Sixty-three rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
 
 | Round | File | Attacks | Got through before fixes | Now |
 |---|---|---|---|---|
@@ -87,6 +87,7 @@ Sixty-two rounds of attacks, each run after the previous round's fixes, aimed at
 | 60 | `test/attacks60-fuzz.test.js` | magic names fed into every text input of every public function (6 seeds) | 0 | clean round |
 | 61 | `test/attacks61.test.js` (+ Ledger Watch page tests) | 11 attempts to make a check hang on a huge crafted input (complexity attacks) | 3 (vote clusters, same-person-many-sites, Ledger Watch) | all finish in a single pass; same answers as before, checked on 800 + 400 random inputs |
 | 62 | `test/attacks62.test.js` | 7 ways to get a thief's address accepted against an old, multisig "root": whole-script and full-width look-alike domains, an app with no root built in, a root with a hidden regular key or one signer heavy enough to sign alone | 6 | all blocked |
+| 63 | `test/attacks63.test.js` | 7 ways to fake or hide a delivery: a blank or missing site, invisible characters in site names and pallet codes, a non-delivery scan counted as the drop-off, a seal already cut at pickup | 7 | all blocked |
 
 Round 1 fixes:
 
@@ -228,6 +229,10 @@ Round 8–12 fixes:
 | A domain written entirely in Cyrillic or full-width letters that looks Latin, so nothing is "mixed" | Any character outside plain ASCII letters, digits, hyphens and dots is refused as a possible look-alike |
 | An app that never built the real root in, so a hijacked site can name its own old, multisig root | Fail closed: without a root built into the app (pinnedRoots), no address is accepted |
 | A "board" root that one key still controls: a regular key left on the account, or one signer whose weight alone meets the quorum | The root is refused if it has a regular key, or if fewer than the required number of people can sign anything |
+| A pickup or drop-off with no site (or only spaces), so a 'delivery' back at the depot can't be caught | Both scans need a real site |
+| Invisible characters (zero-width spaces, direction marks, soft hyphens) make the same site or the same printed code look different to the check | They're removed before anything is compared, so two codes that print the same can't both be registered |
+| Any scan that isn't a pickup (an 'inspect' scan) counted as the drop-off | Only pickup and drop-off scans count; anything else is flagged |
+| A seal already cut at pickup | The pallet is tracked but held for a person to look at |
 | Fool board members with the plain-words summary (hidden tag, whose token, partial payment, who joins the signer list, a dangerous setting called "account settings") | The summary names all of these, and marks dangerous changes |
 
 Operating notes from these rounds: board members' and the treasury's accounts should also use Deposit Authorization, so spam can't slow the services down; a ladder slice unlocks into the treasury only when the treasury (through the gate) or a preauthorized account finishes it.
