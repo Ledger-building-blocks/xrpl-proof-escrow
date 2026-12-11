@@ -22,7 +22,7 @@ Nothing here makes fraud impossible. The goal is to make it expensive, slow, vis
 
 ## Attacks we ran, and what we fixed
 
-Sixty-one rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
+Sixty-two rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
 
 | Round | File | Attacks | Got through before fixes | Now |
 |---|---|---|---|---|
@@ -86,6 +86,7 @@ Sixty-one rounds of attacks, each run after the previous round's fixes, aimed at
 | 59 | `test/attacks59.test.js` (+ Ledger Watch page tests) | 26 "magic name" tricks (`__proto__`, `constructor`, …) as device ids, sites, vote choices, regions, transaction fields and token codes | 24 | all blocked |
 | 60 | `test/attacks60-fuzz.test.js` | magic names fed into every text input of every public function (6 seeds) | 0 | clean round |
 | 61 | `test/attacks61.test.js` (+ Ledger Watch page tests) | 11 attempts to make a check hang on a huge crafted input (complexity attacks) | 3 (vote clusters, same-person-many-sites, Ledger Watch) | all finish in a single pass; same answers as before, checked on 800 + 400 random inputs |
+| 62 | `test/attacks62.test.js` | 7 ways to get a thief's address accepted against an old, multisig "root": whole-script and full-width look-alike domains, an app with no root built in, a root with a hidden regular key or one signer heavy enough to sign alone | 6 | all blocked |
 
 Round 1 fixes:
 
@@ -224,6 +225,9 @@ Round 8–12 fixes:
 | One delivery paid by two funders or two escrows; one gift counted for two donors | The partner's history is checked for any earlier payment for the proof; a second open or released escrow for the delivery is refused; every gift carries its own reference, counted once |
 | A device, site, vote choice, region or token called `constructor` or `__proto__` crashes or corrupts a check (prototype pollution) | Every lookup table keyed by outside text has no built-in names; the gate refuses such transaction fields; Ledger Watch can't be blinded by a token's name |
 | A flood of cards, confirmations or padded payments makes a fraud check take minutes, so it never flags anything | Every check runs in one pass over sorted data; each has a time budget test on a huge input |
+| A domain written entirely in Cyrillic or full-width letters that looks Latin, so nothing is "mixed" | Any character outside plain ASCII letters, digits, hyphens and dots is refused as a possible look-alike |
+| An app that never built the real root in, so a hijacked site can name its own old, multisig root | Fail closed: without a root built into the app (pinnedRoots), no address is accepted |
+| A "board" root that one key still controls: a regular key left on the account, or one signer whose weight alone meets the quorum | The root is refused if it has a regular key, or if fewer than the required number of people can sign anything |
 | Fool board members with the plain-words summary (hidden tag, whose token, partial payment, who joins the signer list, a dangerous setting called "account settings") | The summary names all of these, and marks dangerous changes |
 
 Operating notes from these rounds: board members' and the treasury's accounts should also use Deposit Authorization, so spam can't slow the services down; a ladder slice unlocks into the treasury only when the treasury (through the gate) or a preauthorized account finishes it.
