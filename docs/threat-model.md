@@ -22,7 +22,7 @@ Nothing here makes fraud impossible. The goal is to make it expensive, slow, vis
 
 ## Attacks we ran, and what we fixed
 
-Sixty-four rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
+Sixty-five rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
 
 | Round | File | Attacks | Got through before fixes | Now |
 |---|---|---|---|---|
@@ -89,6 +89,7 @@ Sixty-four rounds of attacks, each run after the previous round's fixes, aimed a
 | 62 | `test/attacks62.test.js` | 7 ways to get a thief's address accepted against an old, multisig "root": whole-script and full-width look-alike domains, an app with no root built in, a root with a hidden regular key or one signer heavy enough to sign alone | 6 | all blocked |
 | 63 | `test/attacks63.test.js` | 7 ways to fake or hide a delivery: a blank or missing site, invisible characters in site names and pallet codes, a non-delivery scan counted as the drop-off, a seal already cut at pickup | 7 | all blocked |
 | 64 | `test/attacks64.test.js` | 5 ways to hide a fabricated roster: one site split into many spellings, a brand-new site with a huge first day, a fresh device id for every confirmation, one contact written several ways, blank sites and contacts | 5 | all blocked |
+| 65 | `test/attacks65.test.js` | 7 ways to vote with money that shouldn't count: one gift counted twice through look-alike references, a refund hidden behind an imported total, a gift made after the snapshot, a count with no snapshot time, a count run with a clock in the future | 7 | all blocked |
 
 Round 1 fixes:
 
@@ -238,6 +239,10 @@ Round 8–12 fixes:
 | A brand-new site claims hundreds of handovers a day, with no 'usual day' to compare | A site with under 3 days of history is held to a fixed cap |
 | A fresh device id for every confirmation, so no device looks too fast | The hourly rate is also checked per site, whatever devices it uses |
 | Codes issued with a blank site or contact | Refused |
+| One gift counted twice: its reference written with an invisible character, with '0x' in front, or with spaces | References are compared in one form; a ledger gift's reference must be its 64-character transaction hash; card charge ids keep their case |
+| A refund hidden behind a lump total imported when the card was made | Refunds and chargebacks are tracked on their own and always come off |
+| Voting power bought during the vote (a gift made after the snapshot) | The count needs the snapshot time and only counts gifts made by then |
+| A count run with its clock set ahead, so recent card gifts look cleared | The count's clock can't be in the future |
 | Fool board members with the plain-words summary (hidden tag, whose token, partial payment, who joins the signer list, a dangerous setting called "account settings") | The summary names all of these, and marks dangerous changes |
 
 Operating notes from these rounds: board members' and the treasury's accounts should also use Deposit Authorization, so spam can't slow the services down; a ladder slice unlocks into the treasury only when the treasury (through the gate) or a preauthorized account finishes it.
