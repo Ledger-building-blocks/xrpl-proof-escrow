@@ -1,0 +1,13 @@
+{
+  "name": "xrpl-proof-escrow",
+  "version": "0.1.0",
+  "description": "",
+  "type": "module",
+  "license": "Apache-2.0",
+  "scripts": {
+    "test": "node test/attacks28.test.js && node test/attacks47.test.js && node test/attacks56.test.js"
+  },
+  "dependencies": {
+    "xrpl": "5.4.0"
+  }
+}

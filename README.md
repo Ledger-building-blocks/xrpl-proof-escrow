@@ -1,0 +1,53 @@
+# XRPL Proof Escrow
+
+Pay when the work is proven done. Refund when it isn't.
+
+## Why this exists
+
+Aid, supply chains, grants and contractors all have the same gap: money is sent on trust, and proof (if any) comes later. XRPL escrow can already lock money until a date or a secret is revealed, but nothing ties the release to a delivery that someone independent has confirmed. This add-on closes that gap: the paying organization never holds the key that releases the money, independent checkers do, and they only release it when a proof of delivery is on the ledger.
+
+## What's inside
+
+| File | What it does |
+|---|---|
+| `blocks/proof-of-delivery.js` | Mints an NFT recording a delivery: photo hash and a visual fingerprint (so a re-saved, edited or mirrored photo is still recognized), goods, value and who confirmed it. Proofs with no outside confirmation are marked self-reported. |
+| `blocks/proof-escrow.js` | Locks a payout until a set number of independent checkers (2 of 3, 3 of 5, 4 of 5 for large amounts) approve on the ledger. Checkers confirm the release secret guards only this escrow before they approve, and a delivery can't be paid by two escrows. Automatic refund after a deadline. |
+| `blocks/proof-gated-payout.js` | Pays a partner only once a proof exists, with the payment bound to that proof, and refuses if anyone already paid for the same delivery. |
+
+## Quick start
+
+```js
+import * as pe from "./blocks/proof-escrow.js";
+
+const dealt = await pe.deal(3, 2);   // a release secret split among 3 checkers, any 2 can release
+await pe.lockForDelivery(client, orgWallet, { partner, amount: "500000000", condition: dealt.condition,
+  requirement: { verifiers: [checkerA, checkerB, checkerC], k: 2 } });
+// each checker, after checking the delivery proof:
+await pe.attest(client, checkerWallet, { owner, sequence, share: myShare, proofNft, condition: dealt.condition });
+```
+
+## How it's been tested
+
+`npm test` runs this add-on's own attack rounds (**13 attacks, all blocked**, 4 honest checks). The full suite in [xrpl-building-blocks](https://github.com/Ledger-building-blocks/xrpl-building-blocks) adds many more that combine it with other blocks:
+
+- Self-confirmed and reused proofs.
+- One release secret opening two escrows.
+- The same delivery paid twice.
+- Random-input stress tests and a mutation sweep.
+
+## Where this can go next
+
+- Native Smart Escrows (XLS-100), so the release rule runs on the ledger itself.
+- Checker credentials (XLS-70) so anyone can see a checker is vetted.
+- Sensor and GPS evidence, tamper-evident seals, satellite imagery for large builds.
+- Milestone escrows for contractors and grants.
+
+## Part of XRPL Building Blocks
+
+This add-on is one piece of [XRPL Building Blocks](https://github.com/Ledger-building-blocks/xrpl-building-blocks), open tools for putting real-world money flows on the XRP Ledger so anyone can follow a dollar. That repository has every add-on together, the full attack suite (613 attacks, all blocked), a Testnet runner and the threat model. The watchdog that reads the ledger for warning signs is [Ledger Watch](https://github.com/Ledger-watch/ledger-watch).
+
+**Status:** this is the core, not the finished building. It's tested hard but not yet audited by an outside firm. Use it on Testnet first. Ideas, issues and forks are welcome.
+
+## License
+
+Apache-2.0. See `LICENSE`.
