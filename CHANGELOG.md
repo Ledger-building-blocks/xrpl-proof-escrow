@@ -2,6 +2,13 @@
 
 Every fix here was found by a round of deliberate attacks against the code, run after the previous round's fixes. Holes are listed only after they're fixed, and each fix comes with a test that proves it.
 
+## Round 75 (December 2026): fee spikes and unknown outcomes
+
+4 attacks on how transactions are sent; all 4 got through before the fix and are blocked now (`test/attacks75.test.js`).
+
+- **Fee spikes.** Every block let the server fill in the fee and paid it, however high, so a congested network or a lying server could charge 1.9 XRP for a transaction that normally costs 0.00001 XRP. Every block now refuses a fee above 0.5 XRP (`MAX_FEE_DROPS`).
+- **Unknown outcomes.** If the connection dropped right after a transaction was sent, the error looked like an ordinary failure, so an app could retry and pay or lock money twice. The error is now marked `unknownOutcome: true` and carries the transaction's `hash`, so the app can look it up before trying again. Definite refusals (tem/tef/tel codes, an expired transaction) are not marked.
+
 ## Round 69 (December 2026): a lying server
 
 Until now every block believed whatever one XRPL server told it. 4 attacks from a hacked or malicious server; all 4 got through before the fix and are blocked now (`test/attacks69.test.js`).

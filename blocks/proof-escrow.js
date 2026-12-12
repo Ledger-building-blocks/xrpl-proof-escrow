@@ -37,9 +37,20 @@ const fromHex = h => Uint8Array.from(h.match(/../g).map(x => parseInt(x, 16)));
 const memo = obj => [{ Memo: { MemoData: xrpl.convertStringToHex(JSON.stringify(obj)) } }];
 const readMemo = tx => { try { return JSON.parse(xrpl.convertHexToString(tx.Memos[0].Memo.MemoData)); } catch (_) { return null; } };
 
+/** Most a transaction may pay in fees (0.5 XRP); normal fees are about 0.00001 XRP. */
+export const MAX_FEE_DROPS = 500000;
 async function submit(client, wallet, tx) {
   const prepared = await client.autofill(tx);
-  const res = await client.submitAndWait(wallet.sign(prepared).tx_blob);
+  // a congested network or a lying server can ask for a huge fee: refuse above the limit instead of paying it
+  if (!(Number(prepared.Fee) <= MAX_FEE_DROPS)) throw new Error(`fee ${prepared.Fee} drops is above the ${MAX_FEE_DROPS}-drop limit: the network is congested or the server is misbehaving; try again later`);
+  const signed = wallet.sign(prepared);
+  let res;
+  try { res = await client.submitAndWait(signed.tx_blob); }
+  catch (e) {   // a dropped connection after sending: the outcome is unknown, so say so and give the hash to look up
+    if (!/\b(tem|tef|tel)[A-Z_]{3,}|LastLedgerSequence/i.test(String(e.message))) { e.unknownOutcome = true; e.hash = signed.hash;
+      e.message += ` (transaction ${signed.hash} may or may not have gone through: look it up before retrying)`; }
+    throw e;
+  }
   const code = res.result.meta.TransactionResult;
   if (code !== "tesSUCCESS") throw new Error(code);
   return { ...res.result, sequence: prepared.Sequence };

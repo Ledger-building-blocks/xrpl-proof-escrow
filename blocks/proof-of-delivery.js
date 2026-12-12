@@ -11,11 +11,21 @@
 // Needs: npm install xrpl   (tested with xrpl 5.4.0). Works in Node 18+ and modern browsers.
 import * as xrpl from "xrpl";
 
+/** Most a transaction may pay in fees (0.5 XRP); normal fees are about 0.00001 XRP. */
+export const MAX_FEE_DROPS = 500000;
 /** Autofill, sign, submit and wait; throws unless the result is tesSUCCESS. */
 async function submit(client, wallet, tx) {
   const prepared = await client.autofill(tx);
+  // a congested network or a lying server can ask for a huge fee: refuse above the limit instead of paying it
+  if (!(Number(prepared.Fee) <= MAX_FEE_DROPS)) throw new Error(`fee ${prepared.Fee} drops is above the ${MAX_FEE_DROPS}-drop limit: the network is congested or the server is misbehaving; try again later`);
   const signed = wallet.sign(prepared);
-  const res = await client.submitAndWait(signed.tx_blob);
+  let res;
+  try { res = await client.submitAndWait(signed.tx_blob); }
+  catch (e) {   // a dropped connection after sending: the outcome is unknown, so say so and give the hash to look up
+    if (!/\b(tem|tef|tel)[A-Z_]{3,}|LastLedgerSequence/i.test(String(e.message))) { e.unknownOutcome = true; e.hash = signed.hash;
+      e.message += ` (transaction ${signed.hash} may or may not have gone through: look it up before retrying)`; }
+    throw e;
+  }
   const code = res.result.meta.TransactionResult;
   if (code !== "tesSUCCESS") throw new Error(code);
   return res.result;
