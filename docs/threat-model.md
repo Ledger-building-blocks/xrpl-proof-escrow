@@ -22,7 +22,7 @@ Nothing here makes fraud impossible. The goal is to make it expensive, slow, vis
 
 ## Attacks we ran, and what we fixed
 
-Sixty-nine rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
+Seventy rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
 
 | Round | File | Attacks | Got through before fixes | Now |
 |---|---|---|---|---|
@@ -94,6 +94,7 @@ Sixty-nine rounds of attacks, each run after the previous round's fixes, aimed a
 | 67 | `test/attacks67.test.js` | 4 attacks on code that read any error as 'nothing happened': a flaky server hiding a payment delegation from the treasury lockdown check (two variants), a delegation the lookup couldn't see, and a donor card minted twice after a timeout | 4 | all blocked |
 | 68 | `test/attacks68.test.js` | 8 attacks found by reading the least-tested blocks: proofs hidden past the first page or burned, self-labelled and repeated confirmations, broken photo input, and loose price caps on XRP-to-stablecoin conversions | 8 | all blocked |
 | 69 | `test/attacks69.test.js` | 4 attacks from a hacked or malicious XRPL server: a fake official address, a failed payout reported as a success, a hidden payment delegation, and a proof that only existed in the not-yet-final ledger | 4 | all blocked |
+| 70 | `test/attacks70.test.js` | 5 attacks on the privacy of recipients and donors: phone numbers kept as given, plain hashes reversed by trying every number, the key saved next to the data, and weak patterned secrets and salts | 5 | all blocked |
 
 Round 1 fixes:
 
@@ -257,6 +258,9 @@ Round 8–12 fixes:
 | A conversion's price cap set far above the market (or with no quote at all), so someone trading just ahead of the donor could take the difference | The cap must sit within a small margin of a live quote (costFor), unless the caller explicitly accepts any price |
 | One hacked or malicious server lies about the ledger (a fake official address, a failed payment reported as a success, a hidden delegation) | New ledger-quorum.js: reads go to two or more independent servers pinned to the same validated ledger and must agree; a submitted transaction's result is confirmed on every server |
 | A proof or escrow read from the not-yet-final 'current' ledger, where it could still fail | Those reads now ask for the validated ledger |
+| A recipient's phone kept as given, or as a plain hash that can be reversed by trying every number | The store only ever keeps a tag keyed with its secret (HMAC); contactTag() finds a flagged contact |
+| Saving the store as JSON also saved the secret that protects it | The secret is hidden from JSON.stringify and passed back with createStore({ secret }) |
+| A weak, patterned store secret or donor-ID salt ('aaaa…') | Refused: secrets must be long and varied |
 | Fool board members with the plain-words summary (hidden tag, whose token, partial payment, who joins the signer list, a dangerous setting called "account settings") | The summary names all of these, and marks dangerous changes |
 
 Operating notes from these rounds: board members' and the treasury's accounts should also use Deposit Authorization, so spam can't slow the services down; a ladder slice unlocks into the treasury only when the treasury (through the gate) or a preauthorized account finishes it.
