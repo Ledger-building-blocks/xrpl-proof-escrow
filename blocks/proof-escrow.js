@@ -127,7 +127,7 @@ export async function lockForDelivery(client, orgWallet, { partner, amount, cond
   if (!(Number.isInteger(requirement.k) && requirement.k >= 2 && requirement.k <= vs.length)) throw new Error("the number of approvals needed must be a whole number from 2 to the number of checkers");
   // one secret per escrow: if a condition is reused, one set of approvals would release both
   let marker;
-  for (let i = 0; i < 50; i++) { const o = await client.request({ command: "account_objects", account: orgWallet.address, type: "escrow", limit: 400, marker });
+  for (let i = 0; i < 50; i++) { const o = await client.request({ command: "account_objects", account: orgWallet.address, type: "escrow", limit: 400, marker , ledger_index: "validated" });
     if ((o.result.account_objects || []).some(e => e.Condition === condition)) throw new Error("this release secret is already used on another open escrow: make a new one with deal()");
     marker = o.result.marker; if (!marker) break; }
   const r = await submit(client, orgWallet, {
@@ -158,7 +158,7 @@ export async function checkDelivery(client, { deliveryId, proofIssuer, minValue 
   // read EVERY page, so junk NFTs can't bury the real proof; judge EVERY proof for this delivery, not just the first
   const matches = [], photoUse = new Map(), fingerprints = []; let marker;
   for (let i = 0; i < maxPages; i++) {
-    const r = await client.request({ command: "account_nfts", account: proofIssuer, limit: 400, marker });
+    const r = await client.request({ command: "account_nfts", account: proofIssuer, limit: 400, marker, ledger_index: "validated" });
     for (const n of r.result.account_nfts || []) {
       if (n.NFTokenTaxon !== PROOF_TAXON || !n.URI) continue;
       if (issuerOf(n) !== proofIssuer) continue;   // the account lists NFTs it OWNS; only ones it MINTED are its proofs

@@ -36,7 +36,7 @@ export async function verifyPayout(client, presigned, { proofIssuer, proofTaxon 
   if (typeof confirm !== "function") return { ok: false, reason: "no independent confirmation check configured: a proof can't vouch for itself" };
   let nft = null, marker;
   for (let i = 0; i < maxPages && !nft; i++) {
-    const r = await client.request({ command: "account_nfts", account: proofIssuer, limit: 400, marker });
+    const r = await client.request({ command: "account_nfts", account: proofIssuer, limit: 400, marker, ledger_index: "validated" });
     nft = (r.result.account_nfts || []).find(n => n.NFTokenID === presigned.proofNftId && n.NFTokenTaxon === proofTaxon && issuerOf(n) === proofIssuer) || null;   // minted by the issuer, not just held
     marker = r.result.marker; if (!marker) break;
   }

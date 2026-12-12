@@ -2,6 +2,15 @@
 
 Every fix here was found by a round of deliberate attacks against the code, run after the previous round's fixes. Holes are listed only after they're fixed, and each fix comes with a test that proves it.
 
+## Round 69 (December 2026): a lying server
+
+Until now every block believed whatever one XRPL server told it. 4 attacks from a hacked or malicious server; all 4 got through before the fix and are blocked now (`test/attacks69.test.js`).
+
+- **New block: `ledger-quorum.js`.** A drop-in replacement for a client that asks two or more independent servers (run by different operators) the same question, pinned to the same validated ledger, and stops if their answers differ. A submitted transaction's final result is confirmed on every server, so a server can't report a failed payout as a success.
+- **Not-yet-final reads.** A few reads (proof NFTs, open escrows) used the server's default "current" ledger, where a transaction can still fail. They now ask for the validated ledger.
+
+Recommended: use `quorumClient([...])` wherever a decision moves money.
+
 ## Round 68 (December 2026): a review of the least-attacked blocks
 
 This round started from a read-through of the blocks with the fewest attack rounds so far. It found 8 ways in; all 8 got through before the fix and are blocked now (`test/attacks68.test.js`).

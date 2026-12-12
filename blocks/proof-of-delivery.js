@@ -74,7 +74,7 @@ export async function readProofs(client, account, { maxPages = 50 } = {}) {
   const out = []; let marker;
   for (let page = 0; ; page++) {
     if (page >= maxPages) throw new Error("too many NFTs to read every proof (fail closed): raise maxPages");
-    const r = await client.request({ command: "account_nfts", account, limit: 400, marker });
+    const r = await client.request({ command: "account_nfts", account, limit: 400, marker, ledger_index: "validated" });
     for (const n of r.result.account_nfts || []) if (n.NFTokenTaxon === TAXON_PROOF && issuerOf(n) === account) {   // only proofs this account minted
       const rec = decodeRec(n.URI); out.push({ nftId: n.NFTokenID, record: rec, selfReported: rec ? rec.s === 1 : true }); }
     marker = r.result.marker; if (!marker) return out;
@@ -87,7 +87,7 @@ export async function readProofHistory(client, account, { maxPages = 50 } = {}) 
   const out = []; let marker;
   for (let page = 0; ; page++) {
     if (page >= maxPages) throw new Error("history too long to read every proof (fail closed): raise maxPages");
-    const r = await client.request({ command: "account_tx", account, limit: 200, marker, forward: true });
+    const r = await client.request({ command: "account_tx", account, limit: 200, marker, forward: true, ledger_index_max: -1 });
     for (const t of r.result.transactions || []) {
       const tx = t.tx_json || t.tx || {}, meta = t.meta || {};
       if (tx.TransactionType !== "NFTokenMint" || tx.Account !== account || tx.NFTokenTaxon !== TAXON_PROOF || meta.TransactionResult !== "tesSUCCESS") continue;
