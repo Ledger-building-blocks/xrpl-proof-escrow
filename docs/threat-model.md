@@ -22,7 +22,7 @@ Nothing here makes fraud impossible. The goal is to make it expensive, slow, vis
 
 ## Attacks we ran, and what we fixed
 
-Sixty-six rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
+Sixty-seven rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
 
 | Round | File | Attacks | Got through before fixes | Now |
 |---|---|---|---|---|
@@ -91,6 +91,7 @@ Sixty-six rounds of attacks, each run after the previous round's fixes, aimed at
 | 64 | `test/attacks64.test.js` | 5 ways to hide a fabricated roster: one site split into many spellings, a brand-new site with a huge first day, a fresh device id for every confirmation, one contact written several ways, blank sites and contacts | 5 | all blocked |
 | 65 | `test/attacks65.test.js` | 7 ways to vote with money that shouldn't count: one gift counted twice through look-alike references, a refund hidden behind an imported total, a gift made after the snapshot, a count with no snapshot time, a count run with a clock in the future | 7 | all blocked |
 | 66 | `test/attacks66.test.js` | 3 ways to make the gift and its shares be paid twice: a vague network error after the Batch applied ('temporarily unavailable', 'reconnect disabled'), and a partly applied Batch | 3 | all blocked |
+| 67 | `test/attacks67.test.js` | 4 attacks on code that read any error as 'nothing happened': a flaky server hiding a payment delegation from the treasury lockdown check (two variants), a delegation the lookup couldn't see, and a donor card minted twice after a timeout | 4 | all blocked |
 
 Round 1 fixes:
 
@@ -246,6 +247,8 @@ Round 8–12 fixes:
 | A count run with its clock set ahead, so recent card gifts look cleared | The count's clock can't be in the future |
 | A vague network error after the Batch applied ('Temporarily unavailable') was read as 'never applied', so the split was sent again as plain payments | Only an exact tem/tef result code or notSupported allows the fallback; anything vague stops with an error |
 | A partly applied Batch (some inner payments landed) triggered the fallback, paying the landed ones twice | The fallback runs only if no inner payment applied; a partly applied Batch stops and asks for a person |
+| The treasury lockdown check read almost any error from the delegation lookup (anything mentioning 'type') as 'this network has no delegations', so a payment delegation could hide | Only the server's exact 'unknown type' answer counts; any other error stops the check. Delegations are also looked for among the treasury's own objects |
+| The donor-card mint retried after any error, including a timeout after the first card had landed, making two cards | It retries only when the ledger definitely refused the first mint (a tem code) |
 | Fool board members with the plain-words summary (hidden tag, whose token, partial payment, who joins the signer list, a dangerous setting called "account settings") | The summary names all of these, and marks dangerous changes |
 
 Operating notes from these rounds: board members' and the treasury's accounts should also use Deposit Authorization, so spam can't slow the services down; a ladder slice unlocks into the treasury only when the treasury (through the gate) or a preauthorized account finishes it.
