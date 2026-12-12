@@ -22,7 +22,7 @@ Nothing here makes fraud impossible. The goal is to make it expensive, slow, vis
 
 ## Attacks we ran, and what we fixed
 
-Seventy rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
+Seventy-two rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
 
 | Round | File | Attacks | Got through before fixes | Now |
 |---|---|---|---|---|
@@ -95,6 +95,8 @@ Seventy rounds of attacks, each run after the previous round's fixes, aimed at d
 | 68 | `test/attacks68.test.js` | 8 attacks found by reading the least-tested blocks: proofs hidden past the first page or burned, self-labelled and repeated confirmations, broken photo input, and loose price caps on XRP-to-stablecoin conversions | 8 | all blocked |
 | 69 | `test/attacks69.test.js` | 4 attacks from a hacked or malicious XRPL server: a fake official address, a failed payout reported as a success, a hidden payment delegation, and a proof that only existed in the not-yet-final ledger | 4 | all blocked |
 | 70 | `test/attacks70.test.js` | 5 attacks on the privacy of recipients and donors: phone numbers kept as given, plain hashes reversed by trying every number, the key saved next to the data, and weak patterned secrets and salts | 5 | all blocked |
+| 71 | `test/attacks71.test.js` | 4 ways a stranger could make an honest organization look suspicious in Ledger Watch by sending it money: tiny payments timed before its payouts, one large gift to a new wallet, odd amounts that break Benford's law, and all three together | 4 | all blocked |
+| 72 | `test/attacks72.test.js` | 4 attempts to slip web code into Ledger Watch's report: HTML or a javascript: link returned as a transaction hash, a quote that breaks out of a link, and a token named like a script tag | 3 | all blocked |
 
 Round 1 fixes:
 
@@ -261,6 +263,8 @@ Round 8–12 fixes:
 | A recipient's phone kept as given, or as a plain hash that can be reversed by trying every number | The store only ever keeps a tag keyed with its secret (HMAC); contactTag() finds a flagged contact |
 | Saving the store as JSON also saved the secret that protects it | The secret is hidden from JSON.stringify and passed back with createStore({ secret }) |
 | A weak, patterned store secret or donor-ID salt ('aaaa…') | Refused: secrets must be long and varied |
+| A stranger sends money to an honest wallet so Ledger Watch's quick-exit, new-wallet or Benford checks fire | Incoming money only counts when it comes from checked wallets, is large enough to have funded what left, or arrives as repeated near-identical payments; outside one-offs are shown as notes; Benford looks only at outgoing amounts |
+| A server returns web code or a javascript: link as a transaction hash, and the report shows it | Only a real 64-character hash becomes a link; anything else is shown as escaped text, and quotes and backticks are escaped too |
 | Fool board members with the plain-words summary (hidden tag, whose token, partial payment, who joins the signer list, a dangerous setting called "account settings") | The summary names all of these, and marks dangerous changes |
 
 Operating notes from these rounds: board members' and the treasury's accounts should also use Deposit Authorization, so spam can't slow the services down; a ladder slice unlocks into the treasury only when the treasury (through the gate) or a preauthorized account finishes it.
