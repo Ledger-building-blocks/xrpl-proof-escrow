@@ -25,17 +25,28 @@ export const TAXON_PROOF = 7001;
 export const TF_TRANSFERABLE = 0x00000008;
 export const CONFIRMER_TYPES = ["recipient_code", "supplier_signature", "payee_confirmation", "inspector_credential", "site_lead_code"];
 
-/** SHA-256 of bytes (Uint8Array) or a hex string → uppercase hex. Uses Web Crypto (Node 18+ / browsers). */
+/** SHA-256 of bytes (Uint8Array) or a hex string → uppercase hex. Uses Web Crypto (Node 18+ / browsers).
+    A hex string must be whole bytes of real hex digits: anything else is refused, not quietly hashed as something else. */
 export async function sha256Hex(data) {
-  const bytes = typeof data === "string" ? Uint8Array.from(data.match(/../g).map(h => parseInt(h, 16))) : data;
+  if (typeof data === "string" && !/^(?:[0-9a-fA-F]{2})*$/.test(data)) throw new Error("not a hex string (an even number of 0-9/a-f digits)");
+  if (typeof data !== "string" && !(data instanceof Uint8Array)) throw new Error("photo must be bytes (Uint8Array) or a hex string");
+  const bytes = typeof data === "string" ? Uint8Array.from((data.match(/../g) || []).map(h => parseInt(h, 16))) : data;
   const d = await globalThis.crypto.subtle.digest("SHA-256", bytes);
   return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
 }
 
-/** Build the compact on-ledger record (must fit in 256 bytes once JSON-encoded). */
-export async function buildProofRecord({ deliveryId, partner = null, profile, goods, value, photoBytes, photoFingerprint: fpr = null, ipfsCid, confirmations = [] }) {
+/** Build the compact on-ledger record (must fit in 256 bytes once JSON-encoded).
+    verifyConfirmation(c): YOUR check that an outside confirmation is real (the recipient's code checked by
+    recipient-codes.js, the supplier's signature, the inspector's credential). Without it, or if it says no, a
+    confirmation is only a label the organization typed in, so it doesn't count: the proof is marked self-reported. */
+export async function buildProofRecord({ deliveryId, partner = null, profile, goods, value, photoBytes, photoFingerprint: fpr = null, ipfsCid, confirmations = [], verifyConfirmation = null }) {
   const photoHash = photoBytes ? await sha256Hex(photoBytes) : null;
-  const outside = confirmations.filter(c => CONFIRMER_TYPES.includes(c.type));
+  const outside = [], seen = new Set();
+  for (const c of confirmations) {
+    if (!c || !CONFIRMER_TYPES.includes(c.type) || seen.has(c.type)) continue;   // each kind of confirmation counts once
+    let real = false; try { real = typeof verifyConfirmation === "function" && (await verifyConfirmation(c)) === true; } catch (_) {}
+    if (real) { outside.push(c); seen.add(c.type); }
+  }
   const rec = { t: "pod", id: deliveryId || null, pa: partner, p: profile, g: goods, v: value, ph: photoHash ? photoHash.slice(0, 32) : null, ah: normFingerprint(fpr), c: ipfsCid || null,
     k: outside.map(c => c.type.slice(0, 3)), s: outside.length ? 0 : 1, ts: Math.floor(Date.now() / 1000) };
   return rec;   // s:1 = self-reported (no outside confirmation)
@@ -55,16 +66,40 @@ export async function mintProof(client, orgWallet, rec, { transferable = false }
 export async function verifyPhoto(rec, photoBytes) {
   return rec.ph != null && (await sha256Hex(photoBytes)).slice(0, 32) === rec.ph;
 }
-/** Read proof NFTs back from an account and decode them. */
-export async function readProofs(client, account) {
-  const r = await client.request({ command: "account_nfts", account });
+const decodeRec = uri => { try { return JSON.parse(xrpl.convertHexToString(uri)); } catch (_) { return null; } };
+/** Read the proof NFTs an account still holds, every page of them (not just the first). Throws rather than
+    return a partial list if there are more than maxPages pages. */
+export async function readProofs(client, account, { maxPages = 50 } = {}) {
   const issuerOf = n => { if (n.Issuer) return n.Issuer; try { return xrpl.parseNFTokenID(n.NFTokenID).Issuer; } catch (_) { return null; } };
-  return (r.result.account_nfts || []).filter(n => n.NFTokenTaxon === TAXON_PROOF && issuerOf(n) === account).map(n => {   // only proofs this account minted
-    let rec = null; try { rec = JSON.parse(xrpl.convertHexToString(n.URI)); } catch (_) {}
-    return { nftId: n.NFTokenID, record: rec, selfReported: rec ? rec.s === 1 : true };
-  });
+  const out = []; let marker;
+  for (let page = 0; ; page++) {
+    if (page >= maxPages) throw new Error("too many NFTs to read every proof (fail closed): raise maxPages");
+    const r = await client.request({ command: "account_nfts", account, limit: 400, marker });
+    for (const n of r.result.account_nfts || []) if (n.NFTokenTaxon === TAXON_PROOF && issuerOf(n) === account) {   // only proofs this account minted
+      const rec = decodeRec(n.URI); out.push({ nftId: n.NFTokenID, record: rec, selfReported: rec ? rec.s === 1 : true }); }
+    marker = r.result.marker; if (!marker) return out;
+  }
+}
+/** Every proof this account EVER minted, read from its transaction history, so a proof that was later burned or
+    given away still counts when checking for a reused photo. gone: true marks proofs it no longer holds. */
+export async function readProofHistory(client, account, { maxPages = 50 } = {}) {
+  const held = new Set((await readProofs(client, account, { maxPages })).map(p => p.nftId));
+  const out = []; let marker;
+  for (let page = 0; ; page++) {
+    if (page >= maxPages) throw new Error("history too long to read every proof (fail closed): raise maxPages");
+    const r = await client.request({ command: "account_tx", account, limit: 200, marker, forward: true });
+    for (const t of r.result.transactions || []) {
+      const tx = t.tx_json || t.tx || {}, meta = t.meta || {};
+      if (tx.TransactionType !== "NFTokenMint" || tx.Account !== account || tx.NFTokenTaxon !== TAXON_PROOF || meta.TransactionResult !== "tesSUCCESS") continue;
+      const rec = decodeRec(tx.URI), nftId = meta.nftoken_id || null;
+      out.push({ nftId, record: rec, selfReported: rec ? rec.s === 1 : true, gone: !!nftId && !held.has(nftId), hash: t.hash || tx.hash });
+    }
+    marker = r.result.marker; if (!marker) return out;
+  }
 }
 /* ---------- visual photo fingerprint ----------
+   Known limit: this 8x8 fingerprint catches re-saved, brightened, resized and mirrored photos, but heavy cropping,
+   a 90-degree turn or a thick added border can beat it. Treat a "no match" as "not obviously reused", not proof.
    An exact file hash changes when a photo is re-saved, brightened or mirrored, so a reused photo slips past it. The
    capture app shrinks the photo to 8x8 grey pixels and passes them here; similar pictures give fingerprints a few bits
    apart, and verifiers compare them across every proof (proof-escrow.js checkDelivery). */

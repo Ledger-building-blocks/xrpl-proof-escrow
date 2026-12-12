@@ -10,7 +10,7 @@ Aid, supply chains, grants and contractors all have the same gap: money is sent 
 
 | File | What it does |
 |---|---|
-| `blocks/proof-of-delivery.js` | Mints an NFT recording a delivery: photo hash and a visual fingerprint (so a re-saved, edited or mirrored photo is still recognized), goods, value and who confirmed it. Proofs with no outside confirmation are marked self-reported. |
+| `blocks/proof-of-delivery.js` | Mints an NFT recording a delivery: photo hash and a visual fingerprint (so a re-saved, edited or mirrored photo is still recognized), goods, value and who confirmed it. An outside confirmation only counts when your own check verifies it (`verifyConfirmation`); otherwise the proof is marked self-reported. `readProofHistory` lists every proof an organization ever minted, including ones later burned or given away, for reused-photo checks. |
 | `blocks/proof-escrow.js` | Locks a payout until a set number of independent checkers (2 of 3, 3 of 5, 4 of 5 for large amounts) approve on the ledger. Checkers confirm the release secret guards only this escrow before they approve, and a delivery can't be paid by two escrows. Automatic refund after a deadline. |
 | `blocks/proof-gated-payout.js` | Pays a partner only once a proof exists, with the payment bound to that proof, and refuses if anyone already paid for the same delivery. |
 
@@ -44,7 +44,7 @@ await pe.attest(client, checkerWallet, { owner, sequence, share: myShare, proofN
 
 ## Part of XRPL Building Blocks
 
-This add-on is one piece of [XRPL Building Blocks](https://github.com/Ledger-building-blocks/xrpl-building-blocks), open tools for putting real-world money flows on the XRP Ledger so anyone can follow a dollar. That repository has every add-on together, the full attack suite (645 attacks, all blocked), a Testnet runner and the threat model. The watchdog that reads the ledger for warning signs is [Ledger Watch](https://github.com/Ledger-watch/ledger-watch).
+This add-on is one piece of [XRPL Building Blocks](https://github.com/Ledger-building-blocks/xrpl-building-blocks), open tools for putting real-world money flows on the XRP Ledger so anyone can follow a dollar. That repository has every add-on together, the full attack suite (653 attacks, all blocked), a Testnet runner and the threat model. The watchdog that reads the ledger for warning signs is [Ledger Watch](https://github.com/Ledger-watch/ledger-watch).
 
 **Status:** this is the core, not the finished building. It's tested hard but not yet audited by an outside firm. Use it on Testnet first. Ideas, issues and forks are welcome.
 

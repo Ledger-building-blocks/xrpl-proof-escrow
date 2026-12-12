@@ -31,7 +31,7 @@ await attack("photo reuse", "Fingerprint written in the page's 'high.low' form t
 
 await control("Two genuinely different delivery photos both pass", async () => (await passes([rec("DLV-1", fp(photo(3))), rec("DLV-2", fp(photo(9)))])) && (await passes([rec("DLV-1", fp(photo(40))), rec("DLV-2", fp(photo(77)))])));
 await control("buildProofRecord stores the fingerprint and the record still fits the 256-byte limit", async () => {
-  const r = await pod.buildProofRecord({ deliveryId: "DLV-123456", partner, profile: "bulk", goods: "water", value: 5000, photoBytes: new Uint8Array([1, 2, 3]), photoFingerprint: fp(base), confirmations: [{ type: "recipient_code" }] });
+  const r = await pod.buildProofRecord({ deliveryId: "DLV-123456", partner, profile: "bulk", goods: "water", value: 5000, photoBytes: new Uint8Array([1, 2, 3]), photoFingerprint: fp(base), confirmations: [{ type: "recipient_code" }], verifyConfirmation: () => true });
   return r.ah === fp(base) && pod.recordToUri(r).length <= 512; });
 const t = results.filter(v => v !== "BLOCKED").length, b = controls.filter(x => !x).length;
 console.log(`\n${results.length} round-47 attacks: ${results.length - t} blocked, ${t} got through · ${controls.length} honest checks: ${controls.length - b} work`);
