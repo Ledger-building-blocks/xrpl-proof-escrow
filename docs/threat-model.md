@@ -22,7 +22,7 @@ Nothing here makes fraud impossible. The goal is to make it expensive, slow, vis
 
 ## Attacks we ran, and what we fixed
 
-Seventy-two rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
+Seventy-three rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
 
 | Round | File | Attacks | Got through before fixes | Now |
 |---|---|---|---|---|
@@ -97,6 +97,7 @@ Seventy-two rounds of attacks, each run after the previous round's fixes, aimed 
 | 70 | `test/attacks70.test.js` | 5 attacks on the privacy of recipients and donors: phone numbers kept as given, plain hashes reversed by trying every number, the key saved next to the data, and weak patterned secrets and salts | 5 | all blocked |
 | 71 | `test/attacks71.test.js` | 4 ways a stranger could make an honest organization look suspicious in Ledger Watch by sending it money: tiny payments timed before its payouts, one large gift to a new wallet, odd amounts that break Benford's law, and all three together | 4 | all blocked |
 | 72 | `test/attacks72.test.js` | 4 attempts to slip web code into Ledger Watch's report: HTML or a javascript: link returned as a transaction hash, a quote that breaks out of a link, and a token named like a script tag | 3 | all blocked |
+| 73 | `test/attacks73.test.js` | 4 ways to stall a release without stealing anything: a gatekeeper service that never answers (signing or committing), one offline plus one sabotaging, and a 'queued' result read as failure and retried | 2 | all blocked |
 
 Round 1 fixes:
 
@@ -265,6 +266,8 @@ Round 8–12 fixes:
 | A weak, patterned store secret or donor-ID salt ('aaaa…') | Refused: secrets must be long and varied |
 | A stranger sends money to an honest wallet so Ledger Watch's quick-exit, new-wallet or Benford checks fire | Incoming money only counts when it comes from checked wallets, is large enough to have funded what left, or arrives as repeated near-identical payments; outside one-offs are shown as notes; Benford looks only at outgoing amounts |
 | A server returns web code or a javascript: link as a transaction hash, and the report shows it | Only a real 64-character hash becomes a link; anything else is shown as escaped text, and quotes and backticks are escaped too |
+| A gatekeeper service that goes silent hangs the whole release | Every call to a service has a time limit; the next group of services is tried |
+| When services fail, the error named only the last failure | Each failure is recorded against the service that caused it, both when the release fails and (via onServiceProblem) when it succeeds anyway |
 | Fool board members with the plain-words summary (hidden tag, whose token, partial payment, who joins the signer list, a dangerous setting called "account settings") | The summary names all of these, and marks dangerous changes |
 
 Operating notes from these rounds: board members' and the treasury's accounts should also use Deposit Authorization, so spam can't slow the services down; a ladder slice unlocks into the treasury only when the treasury (through the gate) or a preauthorized account finishes it.
