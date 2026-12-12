@@ -1,5 +1,7 @@
 # XRPL Proof Escrow
 
+[![tests](https://github.com/Ledger-building-blocks/xrpl-proof-escrow/actions/workflows/test.yml/badge.svg)](https://github.com/Ledger-building-blocks/xrpl-proof-escrow/actions/workflows/test.yml)
+
 Pay when the work is proven done. Refund when it isn't.
 
 ## Why this exists
