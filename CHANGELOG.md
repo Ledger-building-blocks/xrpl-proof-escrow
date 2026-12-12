@@ -2,6 +2,16 @@
 
 Every fix here was found by a round of deliberate attacks against the code, run after the previous round's fixes. Holes are listed only after they're fixed, and each fix comes with a test that proves it.
 
+## Round 76 (December 2026): the build and publish setup
+
+The code can be perfect and still be poisoned on its way to users (the April 2025 xrpl.js package backdoor is exactly this). The setup was already right, but nothing checked it, so 7 kinds of tampering would have gone unnoticed. A new check (`test/attacks76.test.js`, also in every add-on repository) now runs with every test and fails on any of them:
+
+- a dependency not pinned to one exact version, or an install script in package.json;
+- a lockfile entry without an integrity hash, or downloaded from anywhere but the npm registry;
+- a test workflow that isn't read-only, uses secrets, runs on `pull_request_target`, installs with scripts on, keeps the checkout token, or uses a third-party action.
+
+Also this round: every repository now runs its full test suite automatically on each push (read-only), and GitHub's dependency alerts, secret scanning with push protection and private vulnerability reporting are on.
+
 ## Round 75 (December 2026): fee spikes and unknown outcomes
 
 4 attacks on how transactions are sent; all 4 got through before the fix and are blocked now (`test/attacks75.test.js`).

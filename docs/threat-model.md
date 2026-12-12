@@ -22,7 +22,7 @@ Nothing here makes fraud impossible. The goal is to make it expensive, slow, vis
 
 ## Attacks we ran, and what we fixed
 
-Seventy-five rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
+Seventy-seven rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
 
 | Round | File | Attacks | Got through before fixes | Now |
 |---|---|---|---|---|
@@ -100,6 +100,8 @@ Seventy-five rounds of attacks, each run after the previous round's fixes, aimed
 | 73 | `test/attacks73.test.js` | 4 ways to stall a release without stealing anything: a gatekeeper service that never answers (signing or committing), one offline plus one sabotaging, and a 'queued' result read as failure and retried | 2 | all blocked |
 | 74 | `test/attacks74.test.js` | 3 governance tricks: approvals cast at the last second and executed at once, votes arranged before the proposal was public, and a board member's votes buried under hundreds of tiny payments | 3 | all blocked |
 | 75 | `test/attacks75.test.js` | 4 attacks: a congested or lying server filling in a 1.9 XRP fee (paid without question), and a connection dropping right after sending, leaving an error that looks like a plain failure (so the app retries and pays or locks twice) | 4 | all blocked |
+| 76 | `test/attacks76.test.js` | 7 ways to poison the code on its way to users: a loose version range, an install script, a missing or redirected lockfile entry, a write-access or pull_request_target workflow, install scripts and leftover tokens in CI, a third-party action | 7 | all blocked (new check) |
+| 77 | `test/attacks77.test.js` | 5 attacks from new ledger features: a treasury that owns a Vault or a Loan (XLS-65/66) or an object type from a future amendment, an NFT buy offer, and a new transaction type | 4 | all blocked |
 
 Round 1 fixes:
 
@@ -275,6 +277,9 @@ Round 8–12 fixes:
 | Hundreds of tiny payments sent to a board member push their votes off the first page read | Every page is read (fail closed if a history is too long) |
 | A server fills in a huge fee and it's paid | Every block refuses a fee above 0.5 XRP (MAX_FEE_DROPS) |
 | A dropped connection after sending looks like a failure, so the app retries and pays twice | The error is marked unknownOutcome and carries the transaction hash to look up before retrying |
+| A hijacked dependency release, an install script, a tampered lockfile or a risky CI workflow slips into the repository unnoticed | A setup check runs with every test in every repository: exact versions, integrity hashes from the npm registry only, no install scripts, read-only CI without secrets or third-party actions |
+| The lockdown check silently ignored ledger object types it didn't know (a Vault, a Loan, anything a future amendment adds) | Only a short list of harmless types passes; any other object is flagged until someone checks what it can do |
+| An NFT buy offer from the treasury (anyone holding that NFT can take the money behind it) wasn't flagged | Flagged |
 | Fool board members with the plain-words summary (hidden tag, whose token, partial payment, who joins the signer list, a dangerous setting called "account settings") | The summary names all of these, and marks dangerous changes |
 
 Operating notes from these rounds: board members' and the treasury's accounts should also use Deposit Authorization, so spam can't slow the services down; a ladder slice unlocks into the treasury only when the treasury (through the gate) or a preauthorized account finishes it.
