@@ -22,7 +22,7 @@ Nothing here makes fraud impossible. The goal is to make it expensive, slow, vis
 
 ## Attacks we ran, and what we fixed
 
-Seventy-nine rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
+Eighty rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
 
 | Round | File | Attacks | Got through before fixes | Now |
 |---|---|---|---|---|
@@ -104,6 +104,7 @@ Seventy-nine rounds of attacks, each run after the previous round's fixes, aimed
 | 77 | `test/attacks77.test.js` | 5 attacks from new ledger features: a treasury that owns a Vault or a Loan (XLS-65/66) or an object type from a future amendment, an NFT buy offer, and a new transaction type | 4 | all blocked |
 | 78 | `test/attacks78.test.js` | The lying-server guard after wider use: the same server given twice, two connections to one address, honest servers on different software versions, plus every earlier lie (hidden, invented and changed records, a server that is down or behind, a different network, a payment one server denies) | 20 | 2 (and 1 honest case wrongly refused) |
 | 79 | `test/attacks79.test.js` | After an outside review: two payments for one delivery both checked before either lands, an unchecked or swapped payment handed to settle, a treasury release reported as done on the server's first answer, a "try again later" answer that goes through after being reported as refused, and any submit answer that isn't from a validated ledger | 22 | 20 |
+| 80 | `test/attacks80.test.js` | After a second outside review: retry decisions that lean on the wording of an error. The xrpl library reports "past its LastLedgerSequence" without looking the transaction up, so a payment that landed in the very last ledger it was allowed in was read as never applied and could be sent again; refusal-looking wording freed a proof or allowed the gift-split fallback while the first payment was still unaccounted for | 15 | 13 |
 
 Round 1 fixes:
 
@@ -287,6 +288,7 @@ Round 8–12 fixes:
 | Get one delivery paid twice by having two payments checked before either one lands, or settle a payment that was never checked (or was swapped after the check) | `settlePayout()` now runs the full check itself at the moment of payment, claims the proof in one atomic step first, and sends exactly the payment it checked |
 | Have a treasury release reported as done when the server only accepted it (it then fails or expires), or reported as refused when it was only queued (it then goes through, and gets paid again) | `submitGated()` and `multisignAndSubmit()` wait for the validated ledger's answer; only a refusal that can never turn into success is reported straight away |
 | Pass off an answer that isn't from a validated ledger as final | Every submit helper refuses it as an unknown outcome and gives the hash to look up; a gift-split batch in that state is never marked safe to re-send |
+| Get a payment sent twice when it landed in its last allowed ledger and the library reported it as expired, or when an error was merely worded like a refusal | Before saying what happened, every submit asks the validated ledger about the exact transaction: found there, that result is the answer; not found and past its last ledger, it can never apply; anything else is an unknown outcome with the hash to look up |
 | Fool board members with the plain-words summary (hidden tag, whose token, partial payment, who joins the signer list, a dangerous setting called "account settings") | The summary names all of these, and marks dangerous changes |
 
 Operating notes from these rounds: board members' and the treasury's accounts should also use Deposit Authorization, so spam can't slow the services down; a ladder slice unlocks into the treasury only when the treasury (through the gate) or a preauthorized account finishes it.

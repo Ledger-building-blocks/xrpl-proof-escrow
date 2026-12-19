@@ -92,6 +92,24 @@ function finalResult(res, hash) {
   if (res.result.meta.TransactionResult !== "tesSUCCESS") throw new Error(res.result.meta.TransactionResult);
   return hash;
 }
+/* An error from a submit is only a claim about what happened. Before anyone retries a payment, the validated ledger is
+   asked about this exact transaction. Found there: that result is the answer, whatever the error said (the xrpl
+   library reports "LastLedgerSequence passed" without looking the transaction up, and it can have landed in the very
+   last ledger it was allowed in). Not found, and a validated ledger is already past its last ledger: it can never
+   apply (e.notApplied). A "tem" refusal is malformed and no server will ever apply it. Anything else is unknown,
+   and says so with the hash to look up. */
+async function afterError(client, hash, lastLedger, e) {
+  const look = async () => { try { const t = await client.request({ command: "tx", transaction: hash });
+    if (t && t.result && t.result.validated === true && t.result.meta && typeof t.result.meta.TransactionResult === "string") return { result: { ...t.result, hash } }; } catch (_) {} return null; };
+  const found = await look(); if (found) return found;
+  let passed = false;
+  try { const l = await client.request({ command: "ledger", ledger_index: "validated" }), idx = Number(l.result.ledger_index ?? (l.result.ledger && l.result.ledger.ledger_index));
+    passed = l.result.validated === true && Number.isSafeInteger(lastLedger) && Number.isSafeInteger(idx) && idx > lastLedger; } catch (_) {}
+  if (passed) { const late = await look(); if (late) return late; e.notApplied = true; throw e; }
+  if (/(^|[^A-Za-z])tem[A-Z_]{3,}\b/.test(String(e.message))) { e.notApplied = true; throw e; }
+  e.unknownOutcome = true; e.hash = hash;
+  e.message += ` (transaction ${hash} may or may not have gone through: look it up before retrying)`; throw e;
+}
 /** Step 3 (facilitator /settle). The payment is checked here, at the moment it is paid, with the same options
     verifyPayout takes ({ proofIssuer, confirm, ... }) plus an optional claims store. A payment that was never
     checked, or was swapped after an earlier check, is refused. Resolves with the hash only on a validated success. */
@@ -110,9 +128,8 @@ export async function settlePayout(client, presigned, options) {
     const hash = xrpl.hashes.hashSignedTx(blob);
     let res;
     try { res = await client.submitAndWait(blob); }
-    catch (e) {   // a dropped connection after sending: unknown outcome, so the claim stays until someone looks it up
-      if (!/\b(tem|tef|tel)[A-Z_]{3,}|LastLedgerSequence/i.test(String(e.message))) { keep = true; throw unknown(hash, "was sent but no answer came back"); }
-      throw e;
+    catch (e) {   // an error is only a claim: ask the validated ledger. Unless it can never apply, the proof stays claimed
+      try { res = await afterError(client, hash, xrpl.decode(blob).LastLedgerSequence, e); } catch (x) { if (!x.notApplied) keep = true; throw x; }
     }
     try { finalResult(res, hash); } catch (e) { if (e.unknownOutcome) keep = true; throw e; }
     keep = true;   // paid: the proof stays claimed
