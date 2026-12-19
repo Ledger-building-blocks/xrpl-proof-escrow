@@ -12,7 +12,7 @@ const W = () => xrpl.Wallet.generate(), org = W().address, partnerA = W().addres
 const d = await pe.deal(3, 2), other = await pe.deal(3, 2);
 /* fake ledger: the org's open escrows and its past transactions; attest always succeeds */
 const ledger = ({ open = [], history = [] }) => ({
-  autofill: async t => ({ ...t, Fee: "12", Sequence: 1, LastLedgerSequence: 99999 }), submitAndWait: async () => ({ result: { hash: "OK", meta: { TransactionResult: "tesSUCCESS" } } }),
+  autofill: async t => ({ ...t, Fee: "12", Sequence: 1, LastLedgerSequence: 99999 }), submitAndWait: async () => ({ result: { validated: true, hash: "OK", meta: { TransactionResult: "tesSUCCESS" } } }),
   async request(q) { if (q.command === "ledger_entry") { const e = open.find(x => x.Account === q.escrow.owner && x._seq === q.escrow.seq); if (!e) throw new Error("entryNotFound"); return { result: { node: e } }; }
     if (q.command === "account_objects") return { result: { account_objects: q.account === org ? open : [] } };
     if (q.command === "account_tx") return { result: { transactions: q.account === org ? history : [] } }; throw new Error("unexpected " + q.command); } });

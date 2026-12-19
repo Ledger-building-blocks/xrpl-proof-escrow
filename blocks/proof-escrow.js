@@ -51,6 +51,8 @@ async function submit(client, wallet, tx) {
       e.message += ` (transaction ${signed.hash} may or may not have gone through: look it up before retrying)`; }
     throw e;
   }
+  if (!res || !res.result || res.result.validated !== true || !res.result.meta) {   // not from a validated ledger: not final
+    const e = new Error(`transaction ${signed.hash} has no validated result yet (it may or may not have gone through: look it up before retrying)`); e.unknownOutcome = true; e.hash = signed.hash; throw e; }
   const code = res.result.meta.TransactionResult;
   if (code !== "tesSUCCESS") throw new Error(code);
   return { ...res.result, sequence: prepared.Sequence };

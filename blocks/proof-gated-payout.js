@@ -48,6 +48,7 @@ export async function verifyPayout(client, presigned, { proofIssuer, proofTaxon 
   if (tx.Destination !== rec.pa) return { ok: false, reason: `payout goes to ${tx.Destination}, but the proof names ${rec.pa}` };
   if (rec.s === 1) return { ok: false, reason: "the proof is self-reported (no outside confirmation)" };
   if (!(await confirm(rec))) return { ok: false, reason: "the outside confirmation didn't check out" };
+  if (!Number.isSafeInteger(tx.LastLedgerSequence)) return { ok: false, reason: "the signed payment has no expiry (LastLedgerSequence): it could be held and sent much later" };
   if (tx.TransactionType !== "Payment" || (tx.Flags & 0x00020000) || tx.SendMax != null || tx.DeliverMin != null || tx.Paths != null) return { ok: false, reason: "the payout must be a plain payment (no partial payment, SendMax, DeliverMin or Paths)" };
   // the ledger doesn't stop two payments carrying the same InvoiceID: look for an earlier one from this payer
   marker = undefined;
@@ -71,11 +72,52 @@ export async function verifyPayout(client, presigned, { proofIssuer, proofTaxon 
   }
   return { ok: false, reason: "partner's history too long to check for an earlier payment (fail closed)" };
 }
-/** Step 3 (facilitator /settle). */
-export async function settlePayout(client, presigned) {
-  const res = await client.submitAndWait(presigned.blob);
+/* One proof, one payment in flight. Looking on the ledger for an earlier payment can't stop two payments that are
+   both checked before either one lands, so settlePayout claims the proof first, in one atomic step. The default
+   store lives in memory: a facilitator that restarts, or runs as several processes, passes its own store whose
+   claim(id) is a single "insert if absent" kept on disk or in a database (and whose release(id) removes it).
+   What this can't do: two separate facilitators that share no store can still both pay for one proof at the same
+   moment. The second payment shows on the ledger afterwards, but it isn't prevented. Funders who don't share a
+   facilitator should use the escrow path, where the money for one delivery is locked once. */
+export class ProofClaims {
+  constructor() { this.ids = new Set(); }
+  claim(id) { if (this.ids.has(id)) return false; this.ids.add(id); return true; }
+  release(id) { this.ids.delete(id); }
+}
+const defaultClaims = new ProofClaims();
+const unknown = (hash, why) => { const e = new Error(`transaction ${hash} ${why} (it may or may not have gone through: look it up before retrying)`); e.unknownOutcome = true; e.hash = hash; return e; };
+/** After a submit: only a validated ledger's success counts. */
+function finalResult(res, hash) {
+  if (!res || !res.result || res.result.validated !== true || !res.result.meta) throw unknown(hash, "has no validated result yet");
   if (res.result.meta.TransactionResult !== "tesSUCCESS") throw new Error(res.result.meta.TransactionResult);
-  return res.result.hash;
+  return hash;
+}
+/** Step 3 (facilitator /settle). The payment is checked here, at the moment it is paid, with the same options
+    verifyPayout takes ({ proofIssuer, confirm, ... }) plus an optional claims store. A payment that was never
+    checked, or was swapped after an earlier check, is refused. Resolves with the hash only on a validated success. */
+export async function settlePayout(client, presigned, options) {
+  if (!options || typeof options !== "object" || typeof options.confirm !== "function") throw new Error("settlePayout needs the same options as verifyPayout: a payment is checked at the moment it is paid");
+  const blob = presigned && presigned.blob, proofNftId = presigned && presigned.proofNftId;   // read once: what is checked is what is sent
+  if (typeof blob !== "string" || typeof proofNftId !== "string") throw new Error("no signed payment (blob and proofNftId) to settle");
+  const claims = options.claims || defaultClaims;
+  if (typeof claims.claim !== "function" || typeof claims.release !== "function") throw new Error("the claims store must have atomic claim(id) and release(id) methods");
+  const key = "proof-payout:" + proofNftId;
+  if (!(await claims.claim(key))) throw new Error("a payment for this proof is already being settled or was settled");
+  let keep = false;
+  try {
+    const v = await verifyPayout(client, { blob, proofNftId }, options);
+    if (!v.ok) throw new Error("not settled: " + v.reason);
+    const hash = xrpl.hashes.hashSignedTx(blob);
+    let res;
+    try { res = await client.submitAndWait(blob); }
+    catch (e) {   // a dropped connection after sending: unknown outcome, so the claim stays until someone looks it up
+      if (!/\b(tem|tef|tel)[A-Z_]{3,}|LastLedgerSequence/i.test(String(e.message))) { keep = true; throw unknown(hash, "was sent but no answer came back"); }
+      throw e;
+    }
+    try { finalResult(res, hash); } catch (e) { if (e.unknownOutcome) keep = true; throw e; }
+    keep = true;   // paid: the proof stays claimed
+    return hash;
+  } finally { if (!keep) await claims.release(key); }
 }
 
 /** Make a PREIMAGE-SHA-256 condition/fulfillment pair (32-byte random preimage). */
@@ -90,15 +132,14 @@ export async function makeCondition() {
 export async function lockEscrow(client, payerWallet, { destination, amount, condition, cancelAfterSec = 7 * 86400 }) {
   const prepared = await client.autofill({ TransactionType: "EscrowCreate", Account: payerWallet.address, Destination: destination,
     Amount: amount, Condition: condition, CancelAfter: Math.floor(Date.now() / 1000) - RIPPLE_EPOCH + cancelAfterSec });
-  const res = await client.submitAndWait(payerWallet.sign(prepared).tx_blob);
-  if (res.result.meta.TransactionResult !== "tesSUCCESS") throw new Error(res.result.meta.TransactionResult);
-  return { hash: res.result.hash, sequence: prepared.Sequence };   // the escrow is identified by owner + this sequence
+  const signed = payerWallet.sign(prepared);
+  finalResult(await client.submitAndWait(signed.tx_blob), signed.hash);
+  return { hash: signed.hash, sequence: prepared.Sequence };   // the escrow is identified by owner + this sequence
 }
 /** Release after the proof is verified. Anyone holding the fulfillment can finish it. */
 export async function releaseEscrow(client, anyWallet, { owner, sequence, condition, fulfillment }) {
   const tx = await client.autofill({ TransactionType: "EscrowFinish", Account: anyWallet.address, Owner: owner,
     OfferSequence: sequence, Condition: condition, Fulfillment: fulfillment });
-  const res = await client.submitAndWait(anyWallet.sign(tx).tx_blob);
-  if (res.result.meta.TransactionResult !== "tesSUCCESS") throw new Error(res.result.meta.TransactionResult);
-  return res.result.hash;
+  const signed = anyWallet.sign(tx);
+  return finalResult(await client.submitAndWait(signed.tx_blob), signed.hash);
 }

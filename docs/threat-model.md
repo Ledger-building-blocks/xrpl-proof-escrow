@@ -22,7 +22,7 @@ Nothing here makes fraud impossible. The goal is to make it expensive, slow, vis
 
 ## Attacks we ran, and what we fixed
 
-Seventy-eight rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
+Seventy-nine rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
 
 | Round | File | Attacks | Got through before fixes | Now |
 |---|---|---|---|---|
@@ -103,6 +103,7 @@ Seventy-eight rounds of attacks, each run after the previous round's fixes, aime
 | 76 | `test/attacks76.test.js` | 7 ways to poison the code on its way to users: a loose version range, an install script, a missing or redirected lockfile entry, a write-access or pull_request_target workflow, install scripts and leftover tokens in CI, a third-party action | 7 | all blocked (new check) |
 | 77 | `test/attacks77.test.js` | 5 attacks from new ledger features: a treasury that owns a Vault or a Loan (XLS-65/66) or an object type from a future amendment, an NFT buy offer, and a new transaction type | 4 | all blocked |
 | 78 | `test/attacks78.test.js` | The lying-server guard after wider use: the same server given twice, two connections to one address, honest servers on different software versions, plus every earlier lie (hidden, invented and changed records, a server that is down or behind, a different network, a payment one server denies) | 20 | 2 (and 1 honest case wrongly refused) |
+| 79 | `test/attacks79.test.js` | After an outside review: two payments for one delivery both checked before either lands, an unchecked or swapped payment handed to settle, a treasury release reported as done on the server's first answer, a "try again later" answer that goes through after being reported as refused, and any submit answer that isn't from a validated ledger | 22 | 20 |
 
 Round 1 fixes:
 
@@ -283,6 +284,9 @@ Round 8–12 fixes:
 | An NFT buy offer from the treasury (anyone holding that NFT can take the money behind it) wasn't flagged | Flagged |
 | Pass one server off as two (the same connection twice, or two connections to one address) so a lone liar "agrees with itself" | `quorumClient()` refuses repeated servers and repeated addresses |
 | Honest servers on different software versions treated as disagreeing, so people switch the guard off | Questions about a server itself (`server_info`, `fee`) are no longer compared field by field: every server must answer and be on the same network |
+| Get one delivery paid twice by having two payments checked before either one lands, or settle a payment that was never checked (or was swapped after the check) | `settlePayout()` now runs the full check itself at the moment of payment, claims the proof in one atomic step first, and sends exactly the payment it checked |
+| Have a treasury release reported as done when the server only accepted it (it then fails or expires), or reported as refused when it was only queued (it then goes through, and gets paid again) | `submitGated()` and `multisignAndSubmit()` wait for the validated ledger's answer; only a refusal that can never turn into success is reported straight away |
+| Pass off an answer that isn't from a validated ledger as final | Every submit helper refuses it as an unknown outcome and gives the hash to look up; a gift-split batch in that state is never marked safe to re-send |
 | Fool board members with the plain-words summary (hidden tag, whose token, partial payment, who joins the signer list, a dangerous setting called "account settings") | The summary names all of these, and marks dangerous changes |
 
 Operating notes from these rounds: board members' and the treasury's accounts should also use Deposit Authorization, so spam can't slow the services down; a ladder slice unlocks into the treasury only when the treasury (through the gate) or a preauthorized account finishes it.
