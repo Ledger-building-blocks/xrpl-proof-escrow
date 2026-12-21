@@ -64,3 +64,7 @@ This project was built with AI assistance: the code, tests and attack rounds wer
 ## License
 
 Apache-2.0. See `LICENSE`.
+
+### Durable payout claims
+
+Import `FileClaims` from `./blocks/file-store.js` and pass `new FileClaims(absoluteDirectory)` as the claims store. Use one trusted, local POSIX directory for all workers. Each payment reserves a mode 0600 file via exclusive create. Reconcile any interrupted or uncertain payment before explicitly releasing its claim. Keep the directory and its parent private.
