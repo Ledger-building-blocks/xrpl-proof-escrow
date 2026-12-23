@@ -10,6 +10,7 @@
 // Part of XRPL Building Blocks (open tools for transparent organizations on the XRP Ledger). Standalone: copy this one file.
 // Needs: npm install xrpl   (tested with xrpl 5.4.0). Works in Node 18+ and modern browsers.
 import * as xrpl from "xrpl";
+import { ownNewestOr } from "./own-newest.js";
 
 /** Most a transaction may pay in fees (0.5 XRP); normal fees are about 0.00001 XRP. */
 export const MAX_FEE_DROPS = 500000;
@@ -112,7 +113,17 @@ export async function readProofHistory(client, account, { maxPages = 50 } = {}) 
   const held = new Set((await readProofs(client, account, { maxPages })).map(p => p.nftId));
   const out = []; let marker;
   for (let page = 0; ; page++) {
-    if (page >= maxPages) throw new Error("history too long to read every proof (fail closed): raise maxPages");
+    if (page >= maxPages) {
+      // outside round (Dec 22): past the read limit (strangers can fill any history), the account's own chain is read
+      out.length = 0;
+      for (const t of (await ownNewestOr(client, account, "history too long to read every proof")).reverse()) {
+        const tx = t.tx_json, meta = t.meta;
+        if (tx.TransactionType !== "NFTokenMint" || tx.NFTokenTaxon !== TAXON_PROOF || meta.TransactionResult !== "tesSUCCESS") continue;
+        const rec = decodeRec(tx.URI), nftId = meta.nftoken_id || null;
+        out.push({ nftId, record: rec, selfReported: rec ? rec.s === 1 : true, gone: !!nftId && !held.has(nftId), hash: t.hash });
+      }
+      return out;
+    }
     const r = await client.request({ command: "account_tx", account, limit: 200, marker, forward: true, ledger_index_max: -1 });
     for (const t of r.result.transactions || []) {
       const tx = t.tx_json || t.tx || {}, meta = t.meta || {};

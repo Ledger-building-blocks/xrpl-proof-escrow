@@ -27,6 +27,7 @@
    may collude. With Smart Escrows (XLS-100, still a draft), the ledger could check the proof itself; see
    proposals/smart-escrow-draft.rs and proposals/proof-escrow.md. */
 import * as xrpl from "xrpl";
+import { ownNewestOr } from "./own-newest.js";
 
 const RIPPLE_EPOCH = 946684800;
 export const ASF_ALLOW_TRUSTLINE_LOCKING = 17;   // issuer flag a token needs before it can be escrowed
@@ -232,11 +233,24 @@ export async function checkEscrowDelivery(client, { owner, sequence, confirm, ma
         const m = (x.Memos || []).map(mm => { try { return JSON.parse(xrpl.convertHexToString(mm.Memo.MemoData)); } catch (_) { return null; } }).find(mm => mm && mm.t === "pe");
         if (m && m.d === req.d) others.push(x.Sequence); } }
     marker = h.marker; if (!marker) break; }
-  if (marker) return { ok: false, reason: "the organization's history is too long to rule out a second escrow for this delivery (fail closed)" };
+  // outside round (Dec 22): past the read limit (strangers can fill any history), the organization's own chain gives
+  // its other escrows for this delivery. Someone else may have released one of them, which only the full history
+  // shows, so here a closed one that the organization didn't release itself can't be ruled out (fail closed)
+  let fromChain = false;
+  if (marker) {
+    let own; try { own = await ownNewestOr(client, owner, "the organization's history is too long to rule out a second escrow for this delivery"); } catch (e) { return { ok: false, reason: e.message }; }
+    fromChain = true; finished.clear(); others.length = 0;
+    for (const t of own) { const x = t.tx_json; if (t.meta.TransactionResult !== "tesSUCCESS") continue;
+      if (x.TransactionType === "EscrowFinish" && x.Owner === owner) finished.add(x.OfferSequence);
+      if (x.TransactionType === "EscrowCreate" && x.Sequence !== sequence) {
+        const m = (x.Memos || []).map(mm => { try { return JSON.parse(xrpl.convertHexToString(mm.Memo.MemoData)); } catch (_) { return null; } }).find(mm => mm && mm.t === "pe");
+        if (m && m.d === req.d) others.push(x.Sequence); } }
+  }
   for (const q of others) {
     if (finished.has(q)) return { ok: false, reason: `delivery ${req.d} was already paid by another escrow (sequence ${q})` };
     let open = false; try { open = !!(await client.request({ command: "ledger_entry", escrow: { owner, seq: q }, ledger_index: "validated" })).result.node; } catch (_) {}
     if (open) return { ok: false, reason: `another open escrow (sequence ${q}) also pays for delivery ${req.d}` };
+    if (fromChain) return { ok: false, reason: `another escrow (sequence ${q}) for delivery ${req.d} is closed, and with this history it can't be told whether it was released (fail closed)` };
   }
   return checkDelivery(client, { deliveryId: req.d, proofIssuer: req.pi, minValue: req.mv, partner: node.Destination, confirm, maxPages });
 }
@@ -301,7 +315,16 @@ export async function secretUsedOnlyHere(client, { owner, sequence, condition, p
       if (same && (x.TransactionType === "EscrowFinish" || x.TransactionType === "EscrowCancel") && x.Owner === owner && x.OfferSequence !== sequence)
         return `another of the organization's escrows (sequence ${x.OfferSequence}) with this secret was already ${x.TransactionType === "EscrowFinish" ? "released: the secret is public" : "closed"}`; }
     marker = h.marker; if (!marker) return null; }
-  return "the organization's history is too long to check (fail closed)";
+  // outside round (Dec 22): past the read limit (strangers can fill any history), the organization's own chain is
+  // read. Any other escrow that used this secret was created by the organization itself, so it's in that chain
+  let own; try { own = await ownNewestOr(client, owner, "the organization's history is too long to check"); } catch (e) { return e.message; }
+  for (const t of own) { const x = t.tx_json;
+    const same = String(x.Condition || "").toUpperCase() === condition.toUpperCase();
+    if (same && x.TransactionType === "EscrowCreate" && x.Sequence !== sequence)
+      return `the organization used this secret on another escrow before (sequence ${x.Sequence}): it may already be exposed`;
+    if (same && (x.TransactionType === "EscrowFinish" || x.TransactionType === "EscrowCancel") && x.Owner === owner && x.OfferSequence !== sequence)
+      return `another of the organization's escrows (sequence ${x.OfferSequence}) with this secret was already ${x.TransactionType === "EscrowFinish" ? "released: the secret is public" : "closed"}`; }
+  return null;
 }
 export async function attest(client, verifierWallet, { owner, sequence, share, proofNft, condition }) {
   const problem = await secretUsedOnlyHere(client, { owner, sequence, condition });
@@ -325,6 +348,13 @@ export async function collectAttestations(client, { owner, sequence, verifiers, 
         if (m && m.t === "pe-ok" && m.o === owner && m.q === sequence && validShare(m)) { found.push({ verifier: v, x: m.x, y: m.y, hash: t.hash || tx.hash }); got = true; break; }
       }
       marker = r.result.marker; if (!marker) break;
+    }
+    if (!got && marker) {
+      // outside round (Dec 22): past the read limit (strangers can fill any history), the checker's own chain is read
+      let own = []; try { own = await ownNewestOr(client, v, "history too long"); } catch (_) { /* no approval found: fail closed */ }
+      for (const t of own) { const tx = t.tx_json; if (!tx.Memos || t.meta.TransactionResult !== "tesSUCCESS") continue;
+        const m = readMemo(tx);
+        if (m && m.t === "pe-ok" && m.o === owner && m.q === sequence && validShare(m)) { found.push({ verifier: v, x: m.x, y: m.y, hash: t.hash }); break; } }
     }
   }
   return found;

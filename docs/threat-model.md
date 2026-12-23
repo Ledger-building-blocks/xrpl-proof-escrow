@@ -22,7 +22,7 @@ Nothing here makes fraud impossible. The goal is to make it expensive, slow, vis
 
 ## Attacks we ran, and what we fixed
 
-Eighty rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
+Eighty-one rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
 
 | Round | File | Attacks | Got through before fixes | Now |
 |---|---|---|---|---|
@@ -105,6 +105,7 @@ Eighty rounds of attacks, each run after the previous round's fixes, aimed at di
 | 78 | `test/attacks78.test.js` | The lying-server guard after wider use: the same server given twice, two connections to one address, honest servers on different software versions, plus every earlier lie (hidden, invented and changed records, a server that is down or behind, a different network, a payment one server denies) | 20 | 2 (and 1 honest case wrongly refused) |
 | 79 | `test/attacks79.test.js` | After an outside review: two payments for one delivery both checked before either lands, an unchecked or swapped payment handed to settle, a treasury release reported as done on the server's first answer, a "try again later" answer that goes through after being reported as refused, and any submit answer that isn't from a validated ledger | 22 | 20 |
 | 80 | `test/attacks80.test.js` | After a second outside review: retry decisions that lean on the wording of an error. The xrpl library reports "past its LastLedgerSequence" without looking the transaction up, so a payment that landed in the very last ledger it was allowed in was read as never applied and could be sent again; refusal-looking wording freed a proof or allowed the gift-split fallback while the first payment was still unaccounted for | 15 | 13 |
+| 81 | `test/attacks81.test.js` | Flood the history a check reads. Checked on Testnet: even with DepositAuth and every DisallowIncoming flag on, a stranger's EscrowCreate and CredentialCreate/CredentialDelete still land in an account's history for only the fee, so any check that pages the whole history and gives up past a page limit could be stopped for everyone, and a few treated a history they couldn't finish as empty | 16 | 12 |
 
 Round 1 fixes:
 
@@ -289,6 +290,7 @@ Round 8–12 fixes:
 | Have a treasury release reported as done when the server only accepted it (it then fails or expires), or reported as refused when it was only queued (it then goes through, and gets paid again) | `submitGated()` and `multisignAndSubmit()` wait for the validated ledger's answer; only a refusal that can never turn into success is reported straight away |
 | Pass off an answer that isn't from a validated ledger as final | Every submit helper refuses it as an unknown outcome and gives the hash to look up; a gift-split batch in that state is never marked safe to re-send |
 | Get a payment sent twice when it landed in its last allowed ledger and the library reported it as expired, or when an error was merely worded like a refusal | Before saying what happened, every submit asks the validated ledger about the exact transaction: found there, that result is the answer; not found and past its last ledger, it can never apply; anything else is an unknown outcome with the hash to look up |
+| Fill an account's history with a stranger's escrows or credentials so a check that reads the whole history gives up (or, worse, reads what it got as everything) | When the history is too long, the account's own transactions are read a second way: back from the account's live AccountTxnID, one transaction at a time, each one's hash recomputed and its sequence one below the last, down to the transaction that started the chain. Strangers can't add to that chain. If it can't be walked all the way, the check fails closed |
 | Fool board members with the plain-words summary (hidden tag, whose token, partial payment, who joins the signer list, a dangerous setting called "account settings") | The summary names all of these, and marks dangerous changes |
 
 Operating notes from these rounds: board members' and the treasury's accounts should also use Deposit Authorization, so spam can't slow the services down; a ladder slice unlocks into the treasury only when the treasury (through the gate) or a preauthorized account finishes it.

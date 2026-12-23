@@ -8,6 +8,7 @@
 // Part of XRPL Building Blocks (open tools for transparent organizations on the XRP Ledger). Standalone: copy this one file.
 // Needs: npm install xrpl   (tested with xrpl 5.4.0). Works in Node 18+ and modern browsers.
 import * as xrpl from "xrpl";
+import { ownNewestOr } from "./own-newest.js";
 
 
 const RIPPLE_EPOCH = 946684800;
@@ -58,7 +59,12 @@ export async function verifyPayout(client, presigned, { proofIssuer, proofTaxon 
       if (x && x.Account === tx.Account && x.TransactionType === "Payment" && x.InvoiceID === tx.InvoiceID && (!t.meta || t.meta.TransactionResult === "tesSUCCESS"))
         return { ok: false, reason: "this proof was already paid" }; }
     marker = h.result.marker; if (!marker) break;
-    if (i === maxPages - 1) return { ok: false, reason: "payer history too long to check for an earlier payment (fail closed)" };
+    if (i === maxPages - 1) {
+      // outside round (Dec 22): past the read limit (strangers can fill any history), the payer's own chain is read
+      let own; try { own = await ownNewestOr(client, tx.Account, "payer history too long to check for an earlier payment"); } catch (e) { return { ok: false, reason: e.message }; }
+      for (const t of own) { const x = t.tx_json;
+        if (x.TransactionType === "Payment" && x.InvoiceID === tx.InvoiceID && t.meta.TransactionResult === "tesSUCCESS") return { ok: false, reason: "this proof was already paid" }; }
+    }
   }
   // double-dipping: the same delivery paid by a DIFFERENT funder. The partner's incoming history shows every payment
   // carrying this proof's InvoiceID, whoever sent it.
