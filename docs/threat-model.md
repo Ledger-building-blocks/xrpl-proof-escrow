@@ -22,7 +22,7 @@ Nothing here makes fraud impossible. The goal is to make it expensive, slow, vis
 
 ## Attacks we ran, and what we fixed
 
-Eighty-one rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
+Eighty-two rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
 
 | Round | File | Attacks | Got through before fixes | Now |
 |---|---|---|---|---|
@@ -106,6 +106,7 @@ Eighty-one rounds of attacks, each run after the previous round's fixes, aimed a
 | 79 | `test/attacks79.test.js` | After an outside review: two payments for one delivery both checked before either lands, an unchecked or swapped payment handed to settle, a treasury release reported as done on the server's first answer, a "try again later" answer that goes through after being reported as refused, and any submit answer that isn't from a validated ledger | 22 | 20 |
 | 80 | `test/attacks80.test.js` | After a second outside review: retry decisions that lean on the wording of an error. The xrpl library reports "past its LastLedgerSequence" without looking the transaction up, so a payment that landed in the very last ledger it was allowed in was read as never applied and could be sent again; refusal-looking wording freed a proof or allowed the gift-split fallback while the first payment was still unaccounted for | 15 | 13 |
 | 81 | `test/attacks81.test.js` | Flood the history a check reads. Checked on Testnet: even with DepositAuth and every DisallowIncoming flag on, a stranger's EscrowCreate and CredentialCreate/CredentialDelete still land in an account's history for only the fee, so any check that pages the whole history and gives up past a page limit could be stopped for everyone, and a few treated a history they couldn't finish as empty | 16 | 12 |
+| 82 | `test/attacks82.test.js` | Garbage in: every exported function of every block called with hostile arguments and hostile servers (missing values, huge strings, NaN, huge numbers, objects built to poison Object.prototype; servers that throw, hang, loop or answer junk). One thing fell out: the board layout audit looped over whatever counts it was given, so one huge number ran the program out of memory | 11 | 10 |
 
 Round 1 fixes:
 
@@ -291,6 +292,7 @@ Round 8–12 fixes:
 | Pass off an answer that isn't from a validated ledger as final | Every submit helper refuses it as an unknown outcome and gives the hash to look up; a gift-split batch in that state is never marked safe to re-send |
 | Get a payment sent twice when it landed in its last allowed ledger and the library reported it as expired, or when an error was merely worded like a refusal | Before saying what happened, every submit asks the validated ledger about the exact transaction: found there, that result is the answer; not found and past its last ledger, it can never apply; anything else is an unknown outcome with the hash to look up |
 | Fill an account's history with a stranger's escrows or credentials so a check that reads the whole history gives up (or, worse, reads what it got as everything) | When the history is too long, the account's own transactions are read a second way: back from the account's live AccountTxnID, one transaction at a time, each one's hash recomputed and its sequence one below the last, down to the transaction that started the chain. Strangers can't add to that chain. If it can't be walked all the way, the check fails closed |
+| Crash a program by giving the board layout audit a huge, endless or broken count (a typo, a bad config file) | The audit takes only whole counts from 0 to 32 (32 signers in all, the ledger's own limit), whole weights and a quorum of at least 1; anything else is refused with an ordinary error |
 | Fool board members with the plain-words summary (hidden tag, whose token, partial payment, who joins the signer list, a dangerous setting called "account settings") | The summary names all of these, and marks dangerous changes |
 
 Operating notes from these rounds: board members' and the treasury's accounts should also use Deposit Authorization, so spam can't slow the services down; a ladder slice unlocks into the treasury only when the treasury (through the gate) or a preauthorized account finishes it.
