@@ -61,7 +61,7 @@ export const MAX_FEE_DROPS = 500000;
 async function submit(client, wallet, tx) {
   const prepared = await client.autofill(tx);
   // a congested network or a lying server can ask for a huge fee: refuse above the limit instead of paying it
-  if (!(Number(prepared.Fee) <= MAX_FEE_DROPS)) throw new Error(`fee ${prepared.Fee} drops is above the ${MAX_FEE_DROPS}-drop limit: the network is congested or the server is misbehaving; try again later`);
+  if (!(/^\d{1,12}$/.test(String(prepared.Fee)) && Number(prepared.Fee) <= MAX_FEE_DROPS)) throw new Error(`fee ${prepared.Fee} drops is above the ${MAX_FEE_DROPS}-drop limit: the network is congested or the server is misbehaving; try again later`);
   const signed = wallet.sign(prepared);
   let res;
   try { res = await client.submitAndWait(signed.tx_blob); }
@@ -84,6 +84,10 @@ export const THRESHOLD_TIERS = {
 };
 /** Pick { n, k } for one payout. A large payout always needs 4 of 5, whatever the organization's size. */
 export function thresholdFor({ orgAnnualUSD, payoutUSD }, tiers = THRESHOLD_TIERS) {
+  // outside review (Dec 24): a payout whose value didn't compute (NaN, missing, negative) used to fall through to the
+  // easier tiers. An amount that can't be read is treated as a large one.
+  if (!(typeof payoutUSD === "number" && Number.isFinite(payoutUSD) && payoutUSD >= 0)) return { ...tiers.largePayout, tier: "large payout (the payout's value couldn't be read)" };
+  if (!(typeof orgAnnualUSD === "number" && Number.isFinite(orgAnnualUSD) && orgAnnualUSD >= 0)) orgAnnualUSD = Infinity;   // unknown size: not "small"
   if (payoutUSD >= tiers.largePayoutFromUSD) return { ...tiers.largePayout, tier: "large payout" };
   if (orgAnnualUSD < tiers.smallOrgBelowUSD) return { ...tiers.small, tier: "small organization" };
   return { ...tiers.standard, tier: "standard" };
@@ -158,6 +162,8 @@ export async function lockForDelivery(client, orgWallet, { partner, amount, cond
   for (let i = 0; i < 50; i++) { const o = await client.request({ command: "account_objects", account: orgWallet.address, type: "escrow", limit: 400, marker , ledger_index: "validated" });
     if ((o.result.account_objects || []).some(e => e.Condition === condition)) throw new Error("this release secret is already used on another open escrow: make a new one with deal()");
     marker = o.result.marker; if (!marker) break; }
+  // outside review (Dec 24): past 50 pages this scan used to stop and lock anyway, while the checkers' own scan refuses
+  if (marker) throw new Error("too many open escrows to check that this release secret is new (fail closed): close some first");
   const r = await submit(client, orgWallet, {
     TransactionType: "EscrowCreate", Account: orgWallet.address, Destination: partner, Amount: amount, Condition: condition,
     CancelAfter: Math.floor(Date.now() / 1000) - RIPPLE_EPOCH + refundAfterDays * 86400,
@@ -181,7 +187,7 @@ function fpDistance(a, b) {
   let m = 0n; for (let r = 0; r < 8; r++) { const row = (y >> BigInt(56 - 8 * r)) & 0xFFn; let rev = 0n; for (let c = 0; c < 8; c++) rev |= ((row >> BigInt(c)) & 1n) << BigInt(7 - c); m |= rev << BigInt(56 - 8 * r); }
   return Math.min(pop(x ^ y), pop(x ^ m));
 }
-export async function checkDelivery(client, { deliveryId, proofIssuer, minValue = 0, confirm, maxPages = 100, partner = null, requireFingerprint = true }) {
+export async function checkDelivery(client, { deliveryId, proofIssuer, minValue = 0, confirm, maxPages = 100, partner = null, requireFingerprint = true, requirePhoto = true }) {
   if (typeof confirm !== "function") return { ok: false, reason: "no independent confirmation check configured: a proof can't vouch for itself" };
   // read EVERY page, so junk NFTs can't bury the real proof; judge EVERY proof for this delivery, not just the first
   const matches = [], photoUse = new Map(), fingerprints = []; let marker;
@@ -200,28 +206,33 @@ export async function checkDelivery(client, { deliveryId, proofIssuer, minValue 
   if (!matches.length) return { ok: false, reason: "no proof-of-delivery NFT for this delivery on the ledger" };
   let last = "proof is self-reported: no outside confirmation";
   for (const { n, rec } of matches) {
-    if (rec.s === 1) { last = "proof is self-reported: no outside confirmation"; continue; }
-    if (!(rec.v >= minValue)) { last = "proof covers less than the escrowed amount"; continue; }
+    // outside review (Dec 24): the record is JSON anyone can mint, so its fields are checked for what they ARE, not only
+    // compared. "s" must be absent or exactly 0 (a text "1" or true used to slip past); the value must be a real, finite
+    // number (JSON 1e999 reads as Infinity and used to beat any minimum; text used to be converted quietly)
+    if (!(rec.s === undefined || rec.s === null || rec.s === 0)) { last = "proof is self-reported: no outside confirmation"; continue; }
+    if (!(typeof rec.v === "number" && Number.isFinite(rec.v) && typeof minValue === "number" && Number.isFinite(minValue) && rec.v >= minValue)) { last = "proof covers less than the escrowed amount"; continue; }
     if (partner && rec.pa !== partner) { last = `proof names ${rec.pa || "no partner"}, but the escrow pays ${partner}`; continue; }
+    // a proof with no photo at all used to skip every photo check without a word; now it needs requirePhoto: false
+    if (!rec.ph && requirePhoto) { last = "proof has no photo (a checker who accepts photo-less proofs must say so with requirePhoto: false)"; continue; }
     if (rec.ph && photoUse.get(rec.ph).size > 1) { last = `the same photo is used as proof for another delivery (${[...photoUse.get(rec.ph)].filter(x => x !== deliveryId).join(", ")})`; continue; }
     if (rec.ph && requireFingerprint && !normFp(rec.ah)) { last = "photo proof has no visual fingerprint, so a reused photo can't be ruled out"; continue; }
     const lookalike = normFp(rec.ah) && fingerprints.find(f => f.id !== deliveryId && fpDistance(f.ah, rec.ah) <= SAME_PHOTO_BITS);
     if (lookalike) { last = `this photo looks the same as the proof photo for another delivery (${lookalike.id}), even if edited, re-saved or mirrored`; continue; }
     if (!(await confirm(rec))) { last = "the outside confirmation didn't check out"; continue; }
-    return { ok: true, reason: "proof found with outside confirmation", proof: n.NFTokenID, duplicates: matches.length - 1 };   // >0 duplicates: flag for review
+    return { ok: true, reason: "proof found with outside confirmation", proof: n.NFTokenID, photoChecked: !!rec.ph, duplicates: matches.length - 1 };   // >0 duplicates: flag for review
   }
   return { ok: false, reason: last, duplicates: matches.length - 1 };
 }
 /** What every verifier should run: reads the escrow itself (amount, partner) and the requirement written when it
     was created (delivery, proof issuer, minimum value), so nobody can tell the verifier a different story. */
-export async function checkEscrowDelivery(client, { owner, sequence, confirm, maxPages = 100 }) {
+export async function checkEscrowDelivery(client, { owner, sequence, confirm, maxPages = 100, requirePhoto = true }) {
   const node = (await client.request({ command: "ledger_entry", escrow: { owner, seq: sequence }, ledger_index: "validated" })).result.node;
   const create = (await client.request({ command: "tx", transaction: node.PreviousTxnID })).result;
   const c = create && (create.tx_json || create);
   if (!c || c.TransactionType !== "EscrowCreate" || c.Account !== owner || c.Destination !== node.Destination) return { ok: false, reason: "can't find the transaction that created this escrow" };
   const req = (c.Memos || []).map(m => { try { return JSON.parse(xrpl.convertHexToString(m.Memo.MemoData)); } catch (_) { return null; } }).find(m => m && m.t === "pe");
   if (!req || !req.d || !req.pi) return { ok: false, reason: "escrow has no delivery requirement" };
-  if (!(req.mv > 0)) return { ok: false, reason: "escrow doesn't state the delivery's value" };
+  if (!(typeof req.mv === "number" && Number.isFinite(req.mv) && req.mv > 0)) return { ok: false, reason: "escrow doesn't state the delivery's value" };
   // double-dipping: another of this organization's escrows for the SAME delivery that is still open or was released
   // (a cancelled one is fine: that's a refund and a new lock)
   let marker; const finished = new Set(), others = [];
@@ -252,7 +263,7 @@ export async function checkEscrowDelivery(client, { owner, sequence, confirm, ma
     if (open) return { ok: false, reason: `another open escrow (sequence ${q}) also pays for delivery ${req.d}` };
     if (fromChain) return { ok: false, reason: `another escrow (sequence ${q}) for delivery ${req.d} is closed, and with this history it can't be told whether it was released (fail closed)` };
   }
-  return checkDelivery(client, { deliveryId: req.d, proofIssuer: req.pi, minValue: req.mv, partner: node.Destination, confirm, maxPages });
+  return checkDelivery(client, { deliveryId: req.d, proofIssuer: req.pi, minValue: req.mv, partner: node.Destination, confirm, maxPages, requirePhoto });
 }
 /** What a delivery PARTNER should run before delivering: are this escrow's terms fair? The organization chooses the
     checkers and the refund date, so it could name its own staff (who never approve) or a refund date that comes before
@@ -335,7 +346,11 @@ export async function attest(client, verifierWallet, { owner, sequence, share, p
 
 /* ---------- anyone: collect approvals from the ledger and release ---------- */
 const validShare = s => Number.isInteger(s.x) && s.x >= 1 && s.x <= 255 && typeof s.y === "string" && /^[0-9A-Fa-f]{64}$/.test(s.y);
-export async function collectAttestations(client, { owner, sequence, verifiers, pages = 50 }) {
+/* Outside review (Dec 24): only each checker's NEWEST approval used to be kept, so a bad share posted after a good one
+   (a mistake, or a stolen key) hid the good one and blocked the release. With every: true, up to 4 different shares per
+   checker are returned, newest first, and releaseIfApproved tries them as alternatives. */
+export async function collectAttestations(client, { owner, sequence, verifiers, pages = 50, every = false }) {
+  if (every) return collectEvery(client, { owner, sequence, verifiers, pages });
   const found = [];
   for (const v of verifiers) {
     let marker, got = false;
@@ -359,28 +374,65 @@ export async function collectAttestations(client, { owner, sequence, verifiers, 
   }
   return found;
 }
+const SHARES_PER_CHECKER = 4;
+async function collectEvery(client, { owner, sequence, verifiers, pages }) {
+  const found = [];
+  for (const v of verifiers) {
+    const mine = [], seen = new Set(); let marker, complete = false;
+    const take = (tx, hash) => { const m = readMemo(tx);
+      if (m && m.t === "pe-ok" && m.o === owner && m.q === sequence && validShare(m) && !seen.has(m.x + ":" + m.y) && mine.length < SHARES_PER_CHECKER) { seen.add(m.x + ":" + m.y); mine.push({ verifier: v, x: m.x, y: m.y, hash }); } };
+    for (let i = 0; i < pages; i++) {
+      const r = await client.request({ command: "account_tx", account: v, limit: 200, marker });
+      for (const t of r.result.transactions || []) {
+        const tx = t.tx_json || t.tx; if (!tx || tx.Account !== v || !tx.Memos) continue;
+        if (t.meta && t.meta.TransactionResult && t.meta.TransactionResult !== "tesSUCCESS") continue;
+        take(tx, t.hash || tx.hash);
+      }
+      marker = r.result.marker; if (!marker) { complete = true; break; }
+    }
+    if (!complete && !mine.length) {
+      let own = []; try { own = await ownNewestOr(client, v, "history too long"); } catch (_) { /* no approval found: fail closed */ }
+      for (const t of own) { const tx = t.tx_json; if (!tx.Memos || t.meta.TransactionResult !== "tesSUCCESS") continue; take(tx, t.hash); }
+    }
+    found.push(...mine);
+  }
+  return found;
+}
+// every group of k approvals from k DIFFERENT checkers with k different share numbers
 function* groupsOf(arr, k, start = 0, pick = []) {
   if (pick.length === k) { yield pick; return; }
-  for (let i = start; i < arr.length; i++) yield* groupsOf(arr, k, i + 1, [...pick, arr[i]]);
+  for (let i = start; i < arr.length; i++) {
+    if (pick.some(p => p.verifier === arr[i].verifier || p.x === arr[i].x)) continue;
+    yield* groupsOf(arr, k, i + 1, [...pick, arr[i]]);
+  }
 }
 /** Rebuild the key from >= k attestations and finish the escrow. Tries every group of k, so one bad or
     forged share can't block release; it's reported so the bad verifier can be removed. */
 export async function releaseIfApproved(client, anyWallet, { owner, sequence, condition, verifiers, k }) {
-  const att = await collectAttestations(client, { owner, sequence, verifiers });
-  if (att.length < k) return { released: false, approvals: att.length, needed: k };
+  // outside review (Dec 24): the condition is compared in one letter case (a lowercase copy used to never release, with
+  // a reason that blamed the checkers), and a malformed one is refused up front
+  condition = String(condition || "").toUpperCase();
+  if (!/^A0258020[0-9A-F]{64}810120$/.test(condition)) return { released: false, approvals: 0, needed: k, reason: "the escrow condition is malformed" };
+  if (!(Number.isInteger(k) && k >= 2)) return { released: false, approvals: 0, needed: k, reason: "the number of approvals needed must be a whole number of at least 2" };
+  const att = await collectAttestations(client, { owner, sequence, verifiers: [...new Set(verifiers)], every: true });
+  const approvals = new Set(att.map(a => a.verifier)).size;
+  if (approvals < k) return { released: false, approvals, needed: k };
   for (const group of groupsOf(att, k)) {
-    const key = combineShares(group);
-    const hash = toHex(new Uint8Array(await C.subtle.digest("SHA-256", key)));
+    // two checkers holding the same share number used to crash the whole release with "divide by zero"
+    let key; try { key = combineShares(group); } catch (_) { continue; }
+    const hash = toHex(new Uint8Array(await C.subtle.digest("SHA-256", key))).toUpperCase();
     if ("A0258020" + hash + "810120" !== condition) continue;
     const r = await submit(client, anyWallet, { TransactionType: "EscrowFinish", Account: anyWallet.address, Owner: owner,
       OfferSequence: sequence, Condition: condition, Fulfillment: fulfillmentFor(key) });
     const good = new Set(group.map(g => g.verifier));
     // any attestation whose share doesn't sit on the same polynomial is suspect
     const suspect = [];
-    for (const a of att) if (!good.has(a.verifier)) { const k2 = combineShares([...group.slice(0, k - 1), a]); if (toHex(k2) !== toHex(key)) suspect.push(a.verifier); }
-    return { released: true, hash: r.hash, approvals: att.length, needed: k, usedVerifiers: [...good], badShares: suspect };
+    for (const a of att) { if (good.has(a.verifier) && group.some(g => g.x === a.x && g.y === a.y)) continue;
+      let same = false; try { const others = group.filter(g => g.verifier !== a.verifier && g.x !== a.x).slice(0, k - 1); same = others.length === k - 1 && toHex(combineShares([...others, a])) === toHex(key); } catch (_) {}
+      if (!same && !suspect.includes(a.verifier)) suspect.push(a.verifier); }
+    return { released: true, hash: r.hash, approvals, needed: k, usedVerifiers: [...good], badShares: suspect };
   }
-  return { released: false, approvals: att.length, needed: k, reason: "no group of approvals rebuilds the escrow key (bad or forged shares)" };
+  return { released: false, approvals, needed: k, reason: "no group of approvals rebuilds the escrow key (bad or forged shares)" };
 }
 /** After the refund deadline, the organization takes the money back. */
 export async function refund(client, orgWallet, { owner, sequence }) {

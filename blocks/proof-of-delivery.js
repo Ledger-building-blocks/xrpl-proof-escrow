@@ -36,7 +36,7 @@ async function afterError(client, hash, lastLedger, e) {
 async function submit(client, wallet, tx) {
   const prepared = await client.autofill(tx);
   // a congested network or a lying server can ask for a huge fee: refuse above the limit instead of paying it
-  if (!(Number(prepared.Fee) <= MAX_FEE_DROPS)) throw new Error(`fee ${prepared.Fee} drops is above the ${MAX_FEE_DROPS}-drop limit: the network is congested or the server is misbehaving; try again later`);
+  if (!(/^\d{1,12}$/.test(String(prepared.Fee)) && Number(prepared.Fee) <= MAX_FEE_DROPS)) throw new Error(`fee ${prepared.Fee} drops is above the ${MAX_FEE_DROPS}-drop limit: the network is congested or the server is misbehaving; try again later`);
   const signed = wallet.sign(prepared);
   let res;
   try { res = await client.submitAndWait(signed.tx_blob); }

@@ -22,7 +22,7 @@ Nothing here makes fraud impossible. The goal is to make it expensive, slow, vis
 
 ## Attacks we ran, and what we fixed
 
-Eighty-three rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
+Eighty-four rounds of attacks, each run after the previous round's fixes, aimed at different layers (rounds 4–6 focus on draining the treasury):
 
 | Round | File | Attacks | Got through before fixes | Now |
 |---|---|---|---|---|
@@ -108,6 +108,7 @@ Eighty-three rounds of attacks, each run after the previous round's fixes, aimed
 | 81 | `test/attacks81.test.js` | Flood the history a check reads. Checked on Testnet: even with DepositAuth and every DisallowIncoming flag on, a stranger's EscrowCreate and CredentialCreate/CredentialDelete still land in an account's history for only the fee, so any check that pages the whole history and gives up past a page limit could be stopped for everyone, and a few treated a history they couldn't finish as empty | 16 | 12 |
 | 82 | `test/attacks82.test.js` | Garbage in: every exported function of every block called with hostile arguments and hostile servers (missing values, huge strings, NaN, huge numbers, objects built to poison Object.prototype; servers that throw, hang, loop or answer junk). One thing fell out: the board layout audit looped over whatever counts it was given, so one huge number ran the program out of memory | 11 | 10 |
 | 83 | `test/attacks83.test.js` | The lying-server guard, compared line by line with a newer copy of itself. The copy here compared a paged list page by page and followed the first server's paging cursor, trusted any ledger a server called its latest, and identified a sent transaction by the hash the first server reported | 20 | 13 |
+| 84 | `test/attacks84-gate`, `-board`, `-escrow`, `-split`, `-codes`, `-cards`, `-official`, `test/own-chain` | An outside AI reviewer read the add-ons cold and wrote its own attacks, and some got through in every one. Treasury gate: votes with no ledger time skipped the stay-public period; a yes taken back in the same ledger still counted; a trust line's token was never checked; a signer listed twice passed the head count; a negative fee passed the cap; a flood of requests pushed out a waiting signing round. Proof escrow: a payout was never tied to an amount; photo-less proofs passed silently; a value of 1e999 beat any minimum; two equal share numbers crashed a release; a lowercase condition never released. Gift split: a gift that isn't a number, or is negative, satisfied the minimum Delivery codes: times given as text defeated the 72-hour expiry; a broken seal was flagged and forgotten. Donor cards: a back-dated gift cleared at once; a fraud revocation could be walked around. Official addresses: a revoked address came back when the newest list sat in a second memo or the server answered oldest-first | About 550 new attacks (roughly 200 got through on the old code), plus one test for each check the reviewer found nobody was watching |
 
 Round 1 fixes:
 
@@ -296,6 +297,12 @@ Round 8–12 fixes:
 | Crash a program by giving the board layout audit a huge, endless or broken count (a typo, a bad config file) | The audit takes only whole counts from 0 to 32 (32 signers in all, the ledger's own limit), whole weights and a quorum of at least 1; anything else is refused with an ordinary error |
 | With two servers in agreement required, be the first server and end an account's history or its list of escrows after the first page, hiding the rest | `quorumClient()` pages every server to the end on its own and compares the complete lists; the caller gets the whole list in one answer |
 | Name an old ledger as your latest so every read is pinned to the past, or answer for a different transaction than the one that was sent | Each server's latest validated ledger must be within 2 minutes of this computer's clock and within 10 ledgers of the others; a sent transaction is identified by the hash of the signed bytes, worked out locally, and every server must show that exact transaction, in the same ledger, from the same account |
+| Hand the gate votes with no time on them, so the stay-public period and the cast-before-public rule are skipped | A vote without its ledger time doesn't count (`gateCheck`) |
+| Vote yes then no inside one ledger and have the yes counted | Votes carry their sequence number; a tie that can't be ordered is not a yes |
+| Get the gate to sign an unlimited trust line to a look-alike token | Trust lines only to tokens on the treasury's approved list (`allowedTrustLines`) |
+| Sign a payout for far more than its proof is worth | A payout needs a stated limit, in a stated asset (`payoutLimit`) |
+| Pass a proof with no photo, a value of 1e999, or a self-reported mark written as text | Photo required unless the checker opts out; values and marks are checked for what they are |
+| Give the co-signer a gift that isn't a number, or a negative one | Amounts are plain positive numbers or the co-signer refuses |
 | Fool board members with the plain-words summary (hidden tag, whose token, partial payment, who joins the signer list, a dangerous setting called "account settings") | The summary names all of these, and marks dangerous changes |
 
 Operating notes from these rounds: board members' and the treasury's accounts should also use Deposit Authorization, so spam can't slow the services down; a ladder slice unlocks into the treasury only when the treasury (through the gate) or a preauthorized account finishes it.

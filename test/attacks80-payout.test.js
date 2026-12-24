@@ -23,7 +23,7 @@ function payoutWorld(says, landedCode) {
       : q.command === "tx" ? (() => { const t = paid.find(p => p.hash === q.transaction); if (!t || !landedCode) { const e = new Error("txnNotFound"); throw e; } return { result: { hash: t.hash, validated: true, meta: { TransactionResult: landedCode } } }; })()
       : q.command === "ledger" ? { result: { ledger_index: 100, validated: true } } : (() => { throw new Error("not mocked"); })(),
     submitAndWait: async blob => { const hash = xrpl.hashes.hashSignedTx(blob); if (first) { first = false; if (landedCode) paid.push({ hash }); throw new Error(says); } paid.push({ hash }); return { result: { hash, validated: true, meta: { TransactionResult: "tesSUCCESS" } } }; } };
-  const o = { proofIssuer: issuer, confirm: async () => true, claims: new pgp.ProofClaims() };
+  const o = { payoutLimit: { asset: "XRP", max: 1e9 }, proofIssuer: issuer, confirm: async () => true, claims: new pgp.ProofClaims() };
   const sign = w => pgp.presignPayout(c, w, { destination: partner, amount: "1000000", proofNftId: NFT });
   return { c, o, sign, paid };
 }

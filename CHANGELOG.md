@@ -2,6 +2,62 @@
 
 Every fix here was found by a round of deliberate attacks against the code, run after the previous round's fixes. Holes are listed only after they're fixed, and each fix comes with a test that proves it.
 
+## Round 84 (December 2026): the first outside review by a second AI
+
+A second AI (not the one that wrote this code) was given the add-ons cold and asked to break them. It read the code, wrote its own attacks, ran them, and then switched checks off one at a time to see whether the tests noticed. **Its attacks got through in every add-on it tried** (21 in the first three, with full reports; more in the next three, from its summaries). None moved money on its own (the ledger refused the malformed ones, and other layers stood behind the rest), but each was a place where a check said yes without the facts. All are fixed, and each is now a test that fails on the old code.
+
+**Treasury gate (6 holes)**
+
+- **Votes with no ledger time.** A vote handed to `gateCheck` without the time it was cast skipped both the "cast before the proposal was public" rule and the stay-public period, silently. A vote without its time no longer counts. (The real services always read votes, with their times, from the ledger themselves.)
+- **A yes taken back in the same ledger still counted.** Two votes from one member in one ledger share a timestamp and were read in the wrong order. Votes now carry their sequence number, and a tie that can't be ordered is not a yes.
+- **The trust line's token was never looked at.** The gate would sign an unlimited line to any token. A line may now only be opened to a token on the treasury's approved list (`allowedTrustLines`); closing a line is always allowed.
+- **One account, two seats.** A signer list naming the same account twice passed the "5 to 7 board members" count.
+- **A negative fee passed the fee cap.** The fee must now be a plain whole number of drops. The same fix went into every block's sending code.
+- **A flood of requests pushed out a waiting signing round.** A full pool now refuses new requests instead of dropping the oldest.
+
+**Proof escrow and proof-gated payouts (10 holes)**
+
+- **A payout was tied to its proof and its partner, but never to an amount.** 1000 XRP could be settled against a proof worth 10. `verifyPayout` and `settlePayout` now need `payoutLimit`: the most this proof may pay, in a stated asset. **This changes how the block is called.**
+- **A proof with no photo skipped every photo check without a word.** `checkDelivery` now refuses one unless the checker passes `requirePhoto: false`, and its answer says whether a photo was compared. **This changes the default.**
+- **A value of 1e999, and a self-reported mark written as text.** The proof record is JSON anyone can mint; its value must be a real number and its mark exactly 0 or absent.
+- **Release:** two checkers with the same share number crashed it; a lowercase condition never released (and blamed the checkers); a bad share posted later hid a good one. All three fixed.
+- **The lock-time scan for a reused secret stopped at 50 pages and locked anyway.** It now refuses.
+- **A payout value of NaN got the easier checker tier.** An amount that can't be read is treated as large.
+- **An unexpected destination tag was accepted.** A tag the facilitator didn't state is refused.
+
+**Gift split (5 holes)**
+
+- **A gift that isn't a number.** The co-signer compared amounts with "<", and text, a missing value or 1e999 compares false with everything, so "the gift is too small" never fired and the program wallet agreed to pay out against no valid gift.
+- **A negative "gift" cancelled a real one.**
+- **A total of 1e999 split into NaN and Infinity.**
+- **A minimum of NaN in the rules switched the gift requirement off.**
+- Amounts are now plain positive numbers or the co-signer refuses, and the last comparison is written so that anything that isn't a real "enough" is a no.
+
+**Delivery codes (recipient codes and pallet codes)**
+
+- **Times given as text.** A code's lifetime or issue time passed as text got through the range checks ("1000" > 0 is true) and was then joined to the time instead of added, so the expiry landed thousands of years out and the 72-hour limit stopped applying. Times must now be real numbers, and "expired" is written so that anything that isn't a real time is expired.
+- **Delivery 123 and delivery "123" were two keys**, so one delivery could hold two live codes. The id is now one text key.
+- **A broken seal was flagged and then forgotten.** After a broken-seal pickup the drop went through as delivered, and a broken-seal drop was recorded as the pallet's one drop-off. A broken seal now puts the pallet on hold until a person decides (`resolveHold`). **This changes behaviour.**
+
+**Donor cards**
+
+- **A back-dated card gift cleared at once.** The 120-day clearing clock ran from whatever date the caller gave. It now also counts from when the gift was recorded, unless the caller states that the processor confirmed the date (`CHARGE_DATE_VERIFIED`). **This changes behaviour.**
+- **A donor revoked for fraud could come back through the lost-wallet path**, which never read why the old card was revoked. The appeal rule now applies there too. A revoked card no longer takes gifts.
+- **A registry rebuilt by hand from saved data forgot which gifts were already counted.** It now rebuilds that memory itself.
+- One of the reviewer's findings was checked and **not accepted**: it said the donor-side offer check tests the wrong flag for a sell offer. The ledger's own definitions give that flag the value the check uses. The check had no tests, though, and now has one for each rule.
+
+**Official addresses**
+
+- **A revoked address could come back to life.** The finder of the newest official list read only the first memo of each transaction, took the first list in whatever order the server sent the history, and accepted entries that weren't validated or carried no result. Now every memo and every page is read, the newest list is chosen by its place on the ledger, and only a validated success counts.
+- An empty expected domain used to "match" an account with no Domain at all.
+- The two headline checks (listed in the organization's file; the account's Domain matches) each have their own tests now; before, every test passed both at once, so either could have been deleted unnoticed.
+
+**The checks nobody was watching**
+
+The reviewer's sweep found that an add-on's own tests often didn't notice when a single check was switched off: 14 of 19 in proof escrow (the check that ties a release to the escrow's condition among them), 12 of 17 in gift split, 1 of 12 in the treasury gate. The full suite in the main repository covered more, but each add-on is published on its own, and that is how people will run it. Each of those checks now has its own test in the add-on that carries it, and the flood-proof history reader (`own-chain.js`) has a test file of its own. Re-running the sweep: every one of the reviewer's cases is now noticed; in gift split, 47 of 48 checks are noticed and the last gives the same answer either way.
+
+About 670 new attacks across the add-ons, counting the second part from the full reports. On the code as it was, nearly 300 of them got through.
+
 ## Packaging: the README's test counts now check themselves
 
 - `npm test` now runs `scripts/run-tests.mjs`, which runs every test file, counts the attacks blocked and the honest-use checks that ran, and fails if the README states different numbers. An outside reviewer found several READMEs had fallen behind the tests; with this, a README that is off fails the build.

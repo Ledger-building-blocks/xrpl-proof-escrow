@@ -26,7 +26,7 @@ function world({ submit } = {}) {
       : q.command === "account_tx" ? { result: { transactions: paid.filter(t => t.Account === q.account || t.Destination === q.account).map(t => ({ tx_json: t, meta: { TransactionResult: "tesSUCCESS" }, validated: true })) } }
       : (() => { throw new Error("not mocked " + q.command); })(),
     submitAndWait: async blob => { if (submit) { const r = await submit(blob, paid); if (r) return r; } paid.push(xrpl.decode(blob)); return { result: { hash: xrpl.hashes.hashSignedTx(blob), validated: true, meta: { TransactionResult: "tesSUCCESS" } } }; } };
-  const opt = () => ({ proofIssuer: issuer, confirm: async () => true, claims: pgp.ProofClaims ? new pgp.ProofClaims() : undefined });
+  const opt = () => ({ payoutLimit: { asset: "XRP", max: 1e9 }, proofIssuer: issuer, confirm: async () => true, claims: pgp.ProofClaims ? new pgp.ProofClaims() : undefined });
   const sign = (w, proof = NFT, to = partner) => pgp.presignPayout(c, w, { destination: to, amount: "1000000", proofNftId: proof });
   return { c, opt, sign, paid, partner, NFT, NFT2 };
 }
@@ -58,7 +58,7 @@ await attack("unchecked", "The payment object changes its contents between the c
   let n = 0; const tricky = { proofNftId: w.NFT, get blob() { return n++ === 0 ? good.blob : evil; } };
   try { await pgp.settlePayout(w.c, tricky, o); } catch (_) {} return w.paid.some(t => t.Destination !== w.partner); });
 await attack("unchecked", "Settle is called with no outside confirmation check configured", async () => {
-  const w = world(); try { await pgp.settlePayout(w.c, await w.sign(W()), { proofIssuer: "x" }); } catch (_) {} return w.paid.length !== 0; });
+  const w = world(); try { await pgp.settlePayout(w.c, await w.sign(W()), { payoutLimit: { asset: "XRP", max: 1e9 }, proofIssuer: "x" }); } catch (_) {} return w.paid.length !== 0; });
 await attack("unchecked", "A signed payment with no expiry, so it could be held and sent months later", async () => {
   const w = world(), p = W(), o = w.opt(), tx = { TransactionType: "Payment", Account: p.address, Destination: w.partner, Amount: "1000000", Fee: "12", Sequence: 1, InvoiceID: await pgp.invoiceIdFor(w.NFT) };
   return (await pgp.verifyPayout(w.c, { blob: p.sign(tx).tx_blob, proofNftId: w.NFT }, o)).ok; });

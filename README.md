@@ -32,6 +32,8 @@ await pe.attest(client, checkerWallet, { owner, sequence, share: myShare, proofN
 
 ## What you have to supply
 
+**Two things every caller must state (since round 84).** `verifyPayout()` and `settlePayout()` need `payoutLimit`: the most this proof may pay, as `{ asset: "XRP", max: 10 }` or a function of the proof record. Without it the payout is refused, because nothing else ties the payment's amount to what was delivered. And `checkDelivery()` refuses a proof with no photo unless the checker passes `requirePhoto: false`.
+
 `settlePayout()` keeps a record of which proofs have a payment in flight, so one delivery isn't paid twice. Out of the box that record lives in memory, which only covers a single program that never restarts.
 
 - **Anything real needs a lasting record.** Pass your own `claims` store whose `claim(id)` is one "insert if absent" step kept on disk or in a database, and whose `release(id)` removes it.
@@ -39,7 +41,7 @@ await pe.attest(client, checkerWallet, { owner, sequence, share: myShare, proofN
 
 ## How it's been tested
 
-`npm test` runs this add-on's own attack rounds (**36 attacks, all blocked**, 11 honest checks). The full suite in [xrpl-building-blocks](https://github.com/Ledger-building-blocks/xrpl-building-blocks) adds many more that combine it with other blocks:
+`npm test` runs this add-on's own attack rounds (**169 attacks, all blocked**, 36 honest checks). The full suite in [xrpl-building-blocks](https://github.com/Ledger-building-blocks/xrpl-building-blocks) adds many more that combine it with other blocks:
 
 - Self-confirmed and reused proofs.
 - One release secret opening two escrows.

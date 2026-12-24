@@ -33,8 +33,17 @@ export async function presignPayout(client, payerWallet, { destination, amount, 
    proof to a payment to someone else. */
 /* confirm(record): REQUIRED. The facilitator's own check of the outside confirmation (e.g. the recipient's code against
    a secret it holds). The proof's "confirmed" field is written by whoever minted it, so on its own it proves nothing. */
-export async function verifyPayout(client, presigned, { proofIssuer, proofTaxon = 7001, maxPages = 100, confirm }) {
+/* payoutLimit(record): REQUIRED (outside review, Dec 24). The most this proof may pay, set by the facilitator:
+     { asset: "XRP" or { currency, issuer }, max: number in that asset's units }   (or a function of the proof record
+   that returns one). The payment used to be tied to the proof and to the partner but never to an AMOUNT, so a payer-side
+   insider could sign 1000 XRP against a proof worth 10 and a correct facilitator would settle it.
+   destinationTag: the tag the partner expects, if any. A tag the facilitator didn't state is refused (at a hosted or
+   exchange address a tag decides whose balance is credited). */
+const assetOf = a => typeof a === "string" ? "XRP" : a && typeof a === "object" && a.mpt_issuance_id ? "MPT." + a.mpt_issuance_id : a && typeof a === "object" ? String(a.currency) + "." + String(a.issuer) : "?";
+const unitsOf = a => typeof a === "string" ? (/^\d{1,17}$/.test(a) ? Number(a) / 1e6 : NaN) : a && typeof a === "object" && typeof a.value === "string" && /^\d+(\.\d+)?(e-?\d+)?$/i.test(a.value) ? Number(a.value) : NaN;
+export async function verifyPayout(client, presigned, { proofIssuer, proofTaxon = 7001, maxPages = 100, confirm, payoutLimit, destinationTag = null }) {
   if (typeof confirm !== "function") return { ok: false, reason: "no independent confirmation check configured: a proof can't vouch for itself" };
+  if (payoutLimit == null) return { ok: false, reason: "no payout limit configured: nothing ties the payment's amount to what the proof is worth" };
   let nft = null, marker;
   for (let i = 0; i < maxPages && !nft; i++) {
     const r = await client.request({ command: "account_nfts", account: proofIssuer, limit: 400, marker, ledger_index: "validated" });
@@ -47,7 +56,16 @@ export async function verifyPayout(client, presigned, { proofIssuer, proofTaxon 
   let rec = null; try { rec = JSON.parse(xrpl.convertHexToString(nft.URI)); } catch (_) {}
   if (!rec || !rec.pa) return { ok: false, reason: "the proof doesn't name the partner who delivered" };
   if (tx.Destination !== rec.pa) return { ok: false, reason: `payout goes to ${tx.Destination}, but the proof names ${rec.pa}` };
-  if (rec.s === 1) return { ok: false, reason: "the proof is self-reported (no outside confirmation)" };
+  // "s" must be absent or exactly 0: the record is JSON anyone can mint, and a text "1" or true used to slip past
+  if (!(rec.s === undefined || rec.s === null || rec.s === 0)) return { ok: false, reason: "the proof is self-reported (no outside confirmation)" };
+  if (rec.v != null && !(typeof rec.v === "number" && Number.isFinite(rec.v) && rec.v >= 0)) return { ok: false, reason: "the proof's stated value isn't a real number" };
+  let limit; try { limit = typeof payoutLimit === "function" ? await payoutLimit(rec) : payoutLimit; } catch (e) { return { ok: false, reason: "the payout limit couldn't be worked out: " + e.message }; }
+  const limAsset = limit && typeof limit === "object" ? (typeof limit.asset === "string" ? limit.asset : assetOf(limit.asset)) : "?";
+  if (!limit || typeof limit !== "object" || !(typeof limit.max === "number" && Number.isFinite(limit.max) && limit.max > 0)) return { ok: false, reason: "the payout limit must give an asset and a maximum above zero" };
+  const paid = unitsOf(tx.Amount);
+  if (assetOf(tx.Amount) !== limAsset) return { ok: false, reason: `the payment is in ${assetOf(tx.Amount)}, but the limit for this proof is in ${limAsset}` };
+  if (!(Number.isFinite(paid) && paid > 0 && paid <= limit.max)) return { ok: false, reason: `the payment of ${typeof tx.Amount === "string" ? paid : String(tx.Amount.value).slice(0, 30)} is over the ${limit.max} this proof may pay` };
+  if ((tx.DestinationTag ?? null) !== (destinationTag ?? null)) return { ok: false, reason: tx.DestinationTag == null ? `the payment has no destination tag, but the partner expects ${destinationTag}` : `the payment carries destination tag ${tx.DestinationTag}, which the facilitator didn't expect` };
   if (!(await confirm(rec))) return { ok: false, reason: "the outside confirmation didn't check out" };
   if (!Number.isSafeInteger(tx.LastLedgerSequence)) return { ok: false, reason: "the signed payment has no expiry (LastLedgerSequence): it could be held and sent much later" };
   if (tx.TransactionType !== "Payment" || (tx.Flags & 0x00020000) || tx.SendMax != null || tx.DeliverMin != null || tx.Paths != null) return { ok: false, reason: "the payout must be a plain payment (no partial payment, SendMax, DeliverMin or Paths)" };
