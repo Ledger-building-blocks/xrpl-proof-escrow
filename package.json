@@ -1,11 +1,12 @@
 {
   "name": "xrpl-proof-escrow",
   "version": "0.1.0",
-  "description": "",
+  "description": "Escrow on the XRP Ledger that pays when delivery is proven by independent checkers and refunds when it is not. Testnet only, not audited.",
+  "homepage": "https://github.com/Ledger-building-blocks/xrpl-proof-escrow#readme",
   "type": "module",
   "license": "Apache-2.0",
   "scripts": {
-    "test": "node test/file-store.test.js && node test/attacks28.test.js && node test/attacks47.test.js && node test/attacks56.test.js && node test/attacks76.test.js && node test/attacks79.test.js && node test/attacks80-payout.test.js"
+    "test": "node scripts/run-tests.mjs"
   },
   "dependencies": {
     "xrpl": "5.4.0"
