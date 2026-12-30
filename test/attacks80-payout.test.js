@@ -18,10 +18,10 @@ function payoutWorld(says, landedCode) {
   const issuer = W().address, partner = W().address, paid = []; let seq = 5, first = true;
   const NFT = "000B0000" + Buffer.from(xrpl.decodeAccountID(issuer)).toString("hex").toUpperCase() + "00001B59" + "00000001";
   const c = { autofill: async tx => ({ ...tx, Fee: "12", Sequence: seq++, LastLedgerSequence: 99 }),
-    request: async q => q.command === "account_nfts" ? { result: { account_nfts: [{ NFTokenID: NFT, NFTokenTaxon: 7001, Issuer: issuer, URI: xrpl.convertStringToHex(JSON.stringify({ pa: partner, s: 0 })) }] } }
+    request: async q => q.command === "account_nfts" ? { result: { account_nfts: [{ NFTokenID: NFT, NFTokenTaxon: 7001, Issuer: issuer, URI: xrpl.convertStringToHex(JSON.stringify({ id: "D-1", pa: partner, s: 0 })) }] } }
       : q.command === "account_tx" ? { result: { transactions: [] } }   // the server's history hasn't caught up
       : q.command === "tx" ? (() => { const t = paid.find(p => p.hash === q.transaction); if (!t || !landedCode) { const e = new Error("txnNotFound"); throw e; } return { result: { hash: t.hash, validated: true, meta: { TransactionResult: landedCode } } }; })()
-      : q.command === "ledger" ? { result: { ledger_index: 100, validated: true } } : (() => { throw new Error("not mocked"); })(),
+      : q.command === "ledger" ? { result: { ledger_index: 100, validated: true, ledger: { ledger_index: 100, close_time: Math.floor(Date.now() / 1000) - 946684800 } } } : (() => { throw new Error("not mocked"); })(),
     submitAndWait: async blob => { const hash = xrpl.hashes.hashSignedTx(blob); if (first) { first = false; if (landedCode) paid.push({ hash }); throw new Error(says); } paid.push({ hash }); return { result: { hash, validated: true, meta: { TransactionResult: "tesSUCCESS" } } }; } };
   const o = { payoutLimit: { asset: "XRP", max: 1e9 }, proofIssuer: issuer, confirm: async () => true, claims: new pgp.ProofClaims() };
   const sign = w => pgp.presignPayout(c, w, { destination: partner, amount: "1000000", proofNftId: NFT });
@@ -31,7 +31,7 @@ await attack("paid twice", "A payout lands in its last allowed ledger, the libra
   const w = payoutWorld(LIB(99), "tesSUCCESS"), p = W(); try { await pgp.settlePayout(w.c, await w.sign(p), w.o); } catch (_) {} try { await pgp.settlePayout(w.c, await w.sign(p), w.o); } catch (_) {} return w.paid.length !== 1; });
 await attack("paid twice", "That landed payout is reported to the caller as failed", async () => { const w = payoutWorld(LIB(99), "tesSUCCESS"), a = await w.sign(W()); return (await pgp.settlePayout(w.c, a, w.o)) !== a.hash; });
 await attack("paid twice", "An error worded like a refusal (tefPAST_SEQ) frees the proof while the first payout is still unaccounted for", async () => {
-  const w = payoutWorld("tefPAST_SEQ", null), p = W(); w.c.request = (orig => async q => q.command === "ledger" ? { result: { ledger_index: 90, validated: true } } : orig(q))(w.c.request);
+  const w = payoutWorld("tefPAST_SEQ", null), p = W(); w.c.request = (orig => async q => q.command === "ledger" ? { result: { ledger_index: 90, validated: true, ledger: { ledger_index: 90, close_time: Math.floor(Date.now() / 1000) - 946684800 } } } : orig(q))(w.c.request);
   try { await pgp.settlePayout(w.c, await w.sign(p), w.o); } catch (_) {} try { await pgp.settlePayout(w.c, await w.sign(p), w.o); } catch (_) {} return w.paid.length !== 0; });
 
 /* ---- honest use ---- */

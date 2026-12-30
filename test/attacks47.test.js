@@ -15,7 +15,7 @@ const mirror = p => p.map((_, i) => p[Math.floor(i / 8) * 8 + 7 - (i % 8)]);
 const nudge = (p, n) => { const q = [...p], avg = q.reduce((s, v) => s + v, 0) / 64; let done = 0; for (let i = 0; i < 64 && done < n; i++) if (Math.abs(q[i] - avg) < 25) { q[i] = 2 * avg - q[i]; done++; } return q; };
 const fp = p => pod.photoFingerprint(p);
 const nft = (rec, i) => ({ NFTokenID: "00" + String(i).padStart(62, "0"), Issuer: org, NFTokenTaxon: 7001, URI: xrpl.convertStringToHex(JSON.stringify(rec)) });
-const ledgerOf = recs => ({ async request(q) { if (q.command === "account_nfts") return { result: { account_nfts: recs.map(nft) } }; throw new Error("unexpected " + q.command); } });
+const ledgerOf = recs => ({ async request(q) { if (q.command === "account_nfts") return { result: { account_nfts: recs.map(nft) } }; if (q.command === "account_tx") return { result: { transactions: [] } }; throw new Error("unexpected " + q.command); } });
 const rec = (id, f, ph) => ({ t: "pod", id, pa: partner, v: 5000, ph: ph || (Math.random().toString(16).slice(2) + "0".repeat(32)).slice(0, 32), ah: f, s: 0 });
 const passes = recs => escrow.checkDelivery(ledgerOf(recs), { requirePhoto: false, deliveryId: "DLV-2", proofIssuer: org, partner, confirm: async () => true }).then(r => { if (process.env.WHY) console.log("   " + r.reason); return r.ok; });
 const base = photo(3);

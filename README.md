@@ -16,6 +16,7 @@ Aid, supply chains, grants and contractors all have the same gap: money is sent 
 |---|---|
 | `blocks/proof-of-delivery.js` | Mints an NFT recording a delivery: photo hash and a visual fingerprint (so a re-saved, edited or mirrored photo is still recognized), goods, value and who confirmed it. An outside confirmation only counts when your own check verifies it (`verifyConfirmation`); otherwise the proof is marked self-reported. `readProofHistory` lists every proof an organization ever minted, including ones later burned or given away, for reused-photo checks. |
 | `blocks/proof-escrow.js` | Locks a payout until a set number of independent checkers (2 of 3, 3 of 5, 4 of 5 for large amounts) approve on the ledger. Checkers confirm the release secret guards only this escrow before they approve, and a delivery can't be paid by two escrows. Automatic refund after a deadline. |
+| `blocks/ledger-quorum.js` | Reads through two or more servers and stops if they disagree, so one lying server can't fool a checker. |
 | `blocks/proof-gated-payout.js` | Pays a partner only once a proof exists, with the payment bound to that proof, and refuses if anyone already paid for the same delivery. |
 
 ## Quick start
@@ -32,6 +33,10 @@ await pe.attest(client, checkerWallet, { owner, sequence, share: myShare, proofN
 
 ## What you have to supply
 
+**What a checker must state (since round 85).** `checkEscrowDelivery()` needs `payoutLimit` too: the most this delivery may pay, in the same form. For a large payout also pass `minApprovals`. If other payers may pay for the same deliveries, name them in `funders`.
+
+**One server can lie.** Pass a client made of several servers run by different people: `quorumClient([a, b])` from `blocks/ledger-quorum.js`.
+
 **Two things every caller must state (since round 84).** `verifyPayout()` and `settlePayout()` need `payoutLimit`: the most this proof may pay, as `{ asset: "XRP", max: 10 }` or a function of the proof record. Without it the payout is refused, because nothing else ties the payment's amount to what was delivered. And `checkDelivery()` refuses a proof with no photo unless the checker passes `requirePhoto: false`.
 
 `settlePayout()` keeps a record of which proofs have a payment in flight, so one delivery isn't paid twice. Out of the box that record lives in memory, which only covers a single program that never restarts.
@@ -41,7 +46,7 @@ await pe.attest(client, checkerWallet, { owner, sequence, share: myShare, proofN
 
 ## How it's been tested
 
-`npm test` runs this add-on's own attack rounds (**169 attacks, all blocked**, 36 honest checks). The full suite in [xrpl-building-blocks](https://github.com/Ledger-building-blocks/xrpl-building-blocks) adds many more that combine it with other blocks:
+`npm test` runs this add-on's own attack rounds (**197 attacks, all blocked**, 45 honest checks). The full suite in [xrpl-building-blocks](https://github.com/Ledger-building-blocks/xrpl-building-blocks) adds many more that combine it with other blocks:
 
 - Self-confirmed and reused proofs.
 - One release secret opening two escrows.

@@ -29,7 +29,6 @@
 import * as xrpl from "xrpl";
 import { ownNewestOr } from "./own-newest.js";
 
-const RIPPLE_EPOCH = 946684800;
 export const ASF_ALLOW_TRUSTLINE_LOCKING = 17;   // issuer flag a token needs before it can be escrowed
 export const PROOF_TAXON = 7001;
 const C = globalThis.crypto;
@@ -42,19 +41,69 @@ const readMemo = tx => { try { return JSON.parse(xrpl.convertHexToString(tx.Memo
    asked about this exact transaction. Found there: that result is the answer, whatever the error said (the xrpl
    library reports "LastLedgerSequence passed" without looking the transaction up, and it can have landed in the very
    last ledger it was allowed in). Not found, and a validated ledger is already past its last ledger: it can never
-   apply (e.notApplied). A "tem" refusal is malformed and no server will ever apply it. Anything else is unknown,
+   apply (e.notApplied). Anything else is unknown,
    and says so with the hash to look up. */
 async function afterError(client, hash, lastLedger, e) {
   const look = async () => { try { const t = await client.request({ command: "tx", transaction: hash });
-    if (t && t.result && t.result.validated === true && t.result.meta && typeof t.result.meta.TransactionResult === "string") return { result: { ...t.result, hash } }; } catch (_) {} return null; };
-  const found = await look(); if (found) return found;
+    if (t && t.result && t.result.validated === true && t.result.meta && typeof t.result.meta.TransactionResult === "string") return { result: { ...t.result, hash } }; } catch (x) { if (/txnNotFound/i.test(String(x && x.data && x.data.error) + " " + String(x && x.message))) return null; } return { unsure: true }; };   // a failed lookup is not "not found" (round 85)
+  const found = await look(); if (found && found.result) return found;
+  // "malformed" (tem) is one server's word, and it could have passed the transaction on before saying it. So the answer is
+  // waited for: once the last ledger it was allowed in has gone by (about a minute), the ledger itself says (round 85)
+  const refused = /(^|[^A-Za-z])tem[A-Z_]{3,}\b/.test(String(e.message)), wait = () => typeof client.pause === "function" ? client.pause(3000) : new Promise(r => setTimeout(r, 3000));
   let passed = false;
-  try { const l = await client.request({ command: "ledger", ledger_index: "validated" }), idx = Number(l.result.ledger_index ?? (l.result.ledger && l.result.ledger.ledger_index));
-    passed = l.result.validated === true && Number.isSafeInteger(lastLedger) && Number.isSafeInteger(idx) && idx > lastLedger; } catch (_) {}
-  if (passed) { const late = await look(); if (late) return late; e.notApplied = true; throw e; }
-  if (/(^|[^A-Za-z])tem[A-Z_]{3,}\b/.test(String(e.message))) { e.notApplied = true; throw e; }
+  for (let i = 0; ; i++) {
+    try { const l = await client.request({ command: "ledger", ledger_index: "validated" }), idx = Number(l.result.ledger_index ?? (l.result.ledger && l.result.ledger.ledger_index));
+      passed = l.result.validated === true && Number.isSafeInteger(lastLedger) && Number.isSafeInteger(idx) && idx > lastLedger; } catch (_) { /* can't tell */ }
+    if (passed || !refused || i >= 60) break;
+    await wait();
+  }
+  if (passed) { const late = await look(); if (late && late.result) return late; if (!late) { e.notApplied = true; throw e; } }
   e.unknownOutcome = true; e.hash = hash;
   e.message += ` (transaction ${hash} may or may not have gone through: look it up before retrying)`; throw e;
+}
+/* ---------- reading helpers (round 85) ---------- */
+/** A whole list that comes in pages: { items, complete }. complete is false when there was more than maxPages. A client
+    made of several servers (ledger-quorum.js) pages on its own and says "too long" its own way. */
+async function listOf(client, query, field, maxPages) {
+  const items = []; let marker;
+  for (let i = 0; i < maxPages; i++) {
+    let r; try { r = (await client.request(marker === undefined ? query : { ...query, marker })).result; }
+    catch (e) { if (e && e.historyTooLong === true) return { items: [], complete: false }; throw e; }
+    items.push(...(r[field] || [])); marker = r.marker; if (!marker) return { items, complete: true };
+  }
+  return { items, complete: false };
+}
+/** The latest validated ledger: { index, time } (time in the ledger's own seconds, never this computer's clock). */
+async function ledgerNow(client) {
+  const r = (await client.request({ command: "ledger", ledger_index: "validated" })).result, l = r.ledger || {};
+  const index = Number(r.ledger_index ?? l.ledger_index), time = Number(l.close_time ?? r.close_time);
+  if (r.validated !== true || !Number.isSafeInteger(index) || index < 1 || !Number.isSafeInteger(time) || time < 1) throw new Error("the server didn't return a validated ledger with its close time");
+  return { index, time };
+}
+/** Every proof record an account ever minted, held or not: a burned proof still counts. Fails closed if it can't be read. */
+async function everyProofMinted(client, issuer, taxon, maxPages) {
+  let { items, complete } = await listOf(client, { command: "account_tx", account: issuer, limit: 200 }, "transactions", maxPages);
+  if (!complete) items = await ownNewestOr(client, issuer, "the proof issuer's history is too long to read every proof it ever made");
+  const out = [];
+  for (const t of items) { const x = t.tx_json || t.tx;
+    if (!x || x.TransactionType !== "NFTokenMint" || x.Account !== issuer || x.NFTokenTaxon !== taxon || !x.URI || !t.meta || t.meta.TransactionResult !== "tesSUCCESS") continue;
+    try { const rec = JSON.parse(xrpl.convertHexToString(x.URI)); if (rec && typeof rec === "object") out.push({ nftId: t.meta.nftoken_id || null, rec }); } catch (_) { /* not a proof record */ } }
+  return out;
+}
+const assetOf = a => typeof a === "string" ? "XRP" : a && typeof a === "object" && a.mpt_issuance_id ? "MPT." + a.mpt_issuance_id : a && typeof a === "object" ? String(a.currency) + "." + String(a.issuer) : "?";
+const unitsOf = a => typeof a === "string" ? (/^\d{1,17}$/.test(a) ? Number(a) / 1e6 : NaN) : a && typeof a === "object" && typeof a.value === "string" && /^\d+(\.\d+)?(e-?\d+)?$/i.test(a.value) ? Number(a.value) : NaN;
+/* An escrow is named by its owner and a sequence. One created with a Ticket has Sequence 0 and is named by the ticket's
+   number instead: reading only Sequence let a second escrow for the same delivery hide behind a ticket (round 85). */
+const seqOf = x => x.Sequence || x.TicketSequence || 0;
+const peMemo = x => (x.Memos || []).map(m => { try { return JSON.parse(xrpl.convertHexToString(m.Memo.MemoData)); } catch (_) { return null; } }).find(m => m && m.t === "pe");
+/** The validated transaction that created this escrow, or null if what the server shows doesn't fit the escrow itself. */
+async function creationOf(client, node, owner, sequence) {
+  const r = (await client.request({ command: "tx", transaction: node.PreviousTxnID })).result, c = r && (r.tx_json || r);
+  if (!c || r.validated !== true || String(r.hash ?? c.hash).toUpperCase() !== String(node.PreviousTxnID).toUpperCase()) return null;
+  if (!r.meta || r.meta.TransactionResult !== "tesSUCCESS") return null;
+  const up = v => v == null ? null : String(v).toUpperCase(), amt = a => typeof a === "string" ? a : JSON.stringify([assetOf(a), a && a.value]);
+  return c.TransactionType === "EscrowCreate" && c.Account === owner && c.Destination === node.Destination && seqOf(c) === sequence &&
+    up(c.Condition) === up(node.Condition) && amt(c.Amount) === amt(node.Amount) ? c : null;
 }
 /** Most a transaction may pay in fees (0.5 XRP); normal fees are about 0.00001 XRP. */
 export const MAX_FEE_DROPS = 500000;
@@ -140,6 +189,9 @@ export const fulfillmentFor = keyBytes => "A0228020" + toHex(keyBytes);
     and only ever to the partner. */
 export async function sharesOpenCondition(shares, condition, k, { everyGroup = false } = {}) {
   const want = String(condition || "").toUpperCase(); if (!/^A0258020[0-9A-F]{64}810120$/.test(want)) return false;
+  // round 85: the groups are all written out first, so an absurd list (125 of 255) could hang the program
+  let count = 1; for (let i = 0; i < k; i++) count = count * (shares.length - i) / (i + 1);
+  if (!Number.isInteger(k) || k < 1 || count > 20000) throw new Error("too many groups of shares to check (at most 20,000)");
   const groups = []; const g = (st, pick) => { if (pick.length === k) { groups.push(pick); return; } for (let i = st; i < shares.length; i++) g(i + 1, [...pick, shares[i]]); }; g(0, []);
   if (!groups.length) return false;
   let any = false;
@@ -153,20 +205,22 @@ export async function sharesOpenCondition(shares, condition, k, { everyGroup = f
 const issuerOf = n => { if (n.Issuer) return n.Issuer; try { return xrpl.parseNFTokenID(n.NFTokenID).Issuer; } catch (_) { return null; } };
 /* ---------- organization: lock the funds ---------- */
 /** requirement: { deliveryId, proofIssuer, verifiers: [addresses], k } */
-export async function lockForDelivery(client, orgWallet, { partner, amount, condition, requirement, refundAfterDays = 30 }) {
+export async function lockForDelivery(client, orgWallet, { partner, amount, condition, requirement, refundAfterDays = 30, minApprovals = 2 }) {
   const vs = requirement.verifiers || [];
   if (new Set(vs).size !== vs.length) throw new Error("each checker can be listed only once (one person must not hold several approvals)");
   if (!(Number.isInteger(requirement.k) && requirement.k >= 2 && requirement.k <= vs.length)) throw new Error("the number of approvals needed must be a whole number from 2 to the number of checkers");
-  // one secret per escrow: if a condition is reused, one set of approvals would release both
-  let marker;
-  for (let i = 0; i < 50; i++) { const o = await client.request({ command: "account_objects", account: orgWallet.address, type: "escrow", limit: 400, marker , ledger_index: "validated" });
-    if ((o.result.account_objects || []).some(e => e.Condition === condition)) throw new Error("this release secret is already used on another open escrow: make a new one with deal()");
-    marker = o.result.marker; if (!marker) break; }
-  // outside review (Dec 24): past 50 pages this scan used to stop and lock anyway, while the checkers' own scan refuses
-  if (marker) throw new Error("too many open escrows to check that this release secret is new (fail closed): close some first");
+  if (!(Number.isInteger(minApprovals) && requirement.k >= minApprovals)) throw new Error(`this payout needs at least ${minApprovals} approvals (see thresholdFor), not ${requirement.k}`);
+  if (!(typeof refundAfterDays === "number" && refundAfterDays > 0 && refundAfterDays <= 3650)) throw new Error("the refund date must be between 0 and 3,650 days away");
+  condition = String(condition || "").toUpperCase();   // the ledger writes it in capitals: a lowercase copy used to look new
+  if (!/^A0258020[0-9A-F]{64}810120$/.test(condition)) throw new Error("the escrow condition is malformed: make one with deal()");
+  // one secret per escrow, ever: approvals for one would release both, and a finished escrow's secret is public. Until
+  // round 85 only OPEN escrows were looked at, so a secret from a finished one could lock new money anyone could release
+  const used = await secretUsedElsewhere(client, { owner: orgWallet.address, condition });
+  if (used) throw new Error(`this release secret can't be used: ${used}. Make a new one with deal()`);
+  const now = await ledgerNow(client);   // the refund date counts from the ledger's clock, not this computer's
   const r = await submit(client, orgWallet, {
     TransactionType: "EscrowCreate", Account: orgWallet.address, Destination: partner, Amount: amount, Condition: condition,
-    CancelAfter: Math.floor(Date.now() / 1000) - RIPPLE_EPOCH + refundAfterDays * 86400,
+    CancelAfter: now.time + Math.ceil(refundAfterDays * 86400),
     Memos: memo({ t: "pe", d: requirement.deliveryId, pi: requirement.proofIssuer, v: requirement.verifiers, k: requirement.k, mv: requirement.minValue }) });
   return { hash: r.hash, owner: orgWallet.address, sequence: r.sequence };
 }
@@ -187,22 +241,28 @@ function fpDistance(a, b) {
   let m = 0n; for (let r = 0; r < 8; r++) { const row = (y >> BigInt(56 - 8 * r)) & 0xFFn; let rev = 0n; for (let c = 0; c < 8; c++) rev |= ((row >> BigInt(c)) & 1n) << BigInt(7 - c); m |= rev << BigInt(56 - 8 * r); }
   return Math.min(pop(x ^ y), pop(x ^ m));
 }
-export async function checkDelivery(client, { deliveryId, proofIssuer, minValue = 0, confirm, maxPages = 100, partner = null, requireFingerprint = true, requirePhoto = true }) {
+export async function checkDelivery(client, { deliveryId, proofIssuer, minValue = 0, confirm, maxPages = 100, partner = null, requireFingerprint = true, requirePhoto = true, ignoreDeliveries = [] }) {
   if (typeof confirm !== "function") return { ok: false, reason: "no independent confirmation check configured: a proof can't vouch for itself" };
   // read EVERY page, so junk NFTs can't bury the real proof; judge EVERY proof for this delivery, not just the first
-  const matches = [], photoUse = new Map(), fingerprints = []; let marker;
-  for (let i = 0; i < maxPages; i++) {
-    const r = await client.request({ command: "account_nfts", account: proofIssuer, limit: 400, marker, ledger_index: "validated" });
-    for (const n of r.result.account_nfts || []) {
-      if (n.NFTokenTaxon !== PROOF_TAXON || !n.URI) continue;
-      if (issuerOf(n) !== proofIssuer) continue;   // the account lists NFTs it OWNS; only ones it MINTED are its proofs
-      let rec; try { rec = JSON.parse(xrpl.convertHexToString(n.URI)); } catch (_) { continue; }
-      if (rec && rec.ph) { if (!photoUse.has(rec.ph)) photoUse.set(rec.ph, new Set()); photoUse.get(rec.ph).add(rec.id); }
-      if (rec && normFp(rec.ah)) fingerprints.push({ id: rec.id, ah: rec.ah });
-      if (rec && rec.id === deliveryId) matches.push({ n, rec });
-    }
-    marker = r.result.marker; if (!marker) break;
+  const matches = [], photoUse = new Map(), fingerprints = [];
+  const photo = rec => {
+    if (ignoreDeliveries.includes(rec.id)) return;   // e.g. a proof minted under a mistyped delivery number and burned, once the checker has looked into it
+    if (rec.ph) { if (!photoUse.has(rec.ph)) photoUse.set(rec.ph, new Set()); photoUse.get(rec.ph).add(rec.id); }
+    if (normFp(rec.ah)) fingerprints.push({ id: rec.id, ah: rec.ah }); };
+  const held = await listOf(client, { command: "account_nfts", account: proofIssuer, limit: 400, ledger_index: "validated" }, "account_nfts", maxPages);
+  // round 85: a list cut off at the page limit used to be judged as if it were whole, so a reused photo could sit behind it
+  if (!held.complete) return { ok: false, reason: "the proof issuer holds too many NFTs to compare every proof (fail closed): raise maxPages" };
+  for (const n of held.items) {
+    if (n.NFTokenTaxon !== PROOF_TAXON || !n.URI) continue;
+    if (issuerOf(n) !== proofIssuer) continue;   // the account lists NFTs it OWNS; only ones it MINTED are its proofs
+    let rec; try { rec = JSON.parse(xrpl.convertHexToString(n.URI)); } catch (_) { continue; }
+    if (!rec || typeof rec !== "object") continue;
+    photo(rec);
+    if (rec.id === deliveryId) matches.push({ n, rec });
   }
+  // round 85: and a proof that was burned after it was paid took its photo with it, so the photo could be used again
+  if (matches.length) { let minted; try { minted = await everyProofMinted(client, proofIssuer, PROOF_TAXON, maxPages); } catch (e) { return { ok: false, reason: e.message }; }
+    for (const m of minted) photo(m.rec); }
   if (!matches.length) return { ok: false, reason: "no proof-of-delivery NFT for this delivery on the ledger" };
   let last = "proof is self-reported: no outside confirmation";
   for (const { n, rec } of matches) {
@@ -219,51 +279,57 @@ export async function checkDelivery(client, { deliveryId, proofIssuer, minValue 
     const lookalike = normFp(rec.ah) && fingerprints.find(f => f.id !== deliveryId && fpDistance(f.ah, rec.ah) <= SAME_PHOTO_BITS);
     if (lookalike) { last = `this photo looks the same as the proof photo for another delivery (${lookalike.id}), even if edited, re-saved or mirrored`; continue; }
     if (!(await confirm(rec))) { last = "the outside confirmation didn't check out"; continue; }
-    return { ok: true, reason: "proof found with outside confirmation", proof: n.NFTokenID, photoChecked: !!rec.ph, duplicates: matches.length - 1 };   // >0 duplicates: flag for review
+    return { ok: true, reason: "proof found with outside confirmation", proof: n.NFTokenID, record: rec, photoChecked: !!rec.ph, duplicates: matches.length - 1 };   // >0 duplicates: flag for review
   }
   return { ok: false, reason: last, duplicates: matches.length - 1 };
 }
 /** What every verifier should run: reads the escrow itself (amount, partner) and the requirement written when it
-    was created (delivery, proof issuer, minimum value), so nobody can tell the verifier a different story. */
-export async function checkEscrowDelivery(client, { owner, sequence, confirm, maxPages = 100, requirePhoto = true }) {
+    was created (delivery, proof issuer, minimum value), so nobody can tell the verifier a different story.
+    payoutLimit: REQUIRED (round 85). The most this delivery may pay, as { asset: "XRP" or { currency, issuer }, max }
+    or a function of the proof record that returns one. The minimum value in the escrow's memo is the organization's own
+    number and says nothing about the money: 100,000 XRP could be locked against a delivery worth 1. Pass false only if
+    you compare the escrow's amount yourself.
+    minApprovals: the fewest approvals you accept for a payout of this size (see thresholdFor). */
+export async function checkEscrowDelivery(client, { owner, sequence, confirm, maxPages = 100, requirePhoto = true, payoutLimit, minApprovals = 2, ignoreDeliveries = [] }) {
+  if (payoutLimit == null) return { ok: false, reason: "no payout limit configured: nothing ties the escrow's amount to what the delivery is worth" };
   const node = (await client.request({ command: "ledger_entry", escrow: { owner, seq: sequence }, ledger_index: "validated" })).result.node;
-  const create = (await client.request({ command: "tx", transaction: node.PreviousTxnID })).result;
-  const c = create && (create.tx_json || create);
-  if (!c || c.TransactionType !== "EscrowCreate" || c.Account !== owner || c.Destination !== node.Destination) return { ok: false, reason: "can't find the transaction that created this escrow" };
-  const req = (c.Memos || []).map(m => { try { return JSON.parse(xrpl.convertHexToString(m.Memo.MemoData)); } catch (_) { return null; } }).find(m => m && m.t === "pe");
+  const c = await creationOf(client, node, owner, sequence);
+  if (!c) return { ok: false, reason: "can't find the transaction that created this escrow" };
+  const req = peMemo(c);
   if (!req || !req.d || !req.pi) return { ok: false, reason: "escrow has no delivery requirement" };
   if (!(typeof req.mv === "number" && Number.isFinite(req.mv) && req.mv > 0)) return { ok: false, reason: "escrow doesn't state the delivery's value" };
+  if (!(Number.isInteger(req.k) && req.k >= minApprovals)) return { ok: false, reason: `this payout needs at least ${minApprovals} approvals, but the escrow asks for ${JSON.stringify(req.k)}` };
   // double-dipping: another of this organization's escrows for the SAME delivery that is still open or was released
   // (a cancelled one is fine: that's a refund and a new lock)
-  let marker; const finished = new Set(), others = [];
-  for (let i = 0; i < maxPages; i++) { const h = (await client.request({ command: "account_tx", account: owner, limit: 200, marker })).result;
-    for (const t of h.transactions || []) { const x = t.tx_json || t.tx || {};
-      if (t.meta && t.meta.TransactionResult && t.meta.TransactionResult !== "tesSUCCESS") continue;
-      if (x.TransactionType === "EscrowFinish" && x.Owner === owner) finished.add(x.OfferSequence);
-      if (x.TransactionType === "EscrowCreate" && x.Account === owner && x.Sequence !== sequence) {
-        const m = (x.Memos || []).map(mm => { try { return JSON.parse(xrpl.convertHexToString(mm.Memo.MemoData)); } catch (_) { return null; } }).find(mm => mm && mm.t === "pe");
-        if (m && m.d === req.d) others.push(x.Sequence); } }
-    marker = h.marker; if (!marker) break; }
+  const finished = new Set(), others = [];
+  const note = (x, meta) => { if (meta && meta.TransactionResult && meta.TransactionResult !== "tesSUCCESS") return;
+    if (x.TransactionType === "EscrowFinish" && x.Owner === owner) finished.add(x.OfferSequence);
+    if (x.TransactionType === "EscrowCreate" && x.Account === owner && seqOf(x) !== sequence) { const m = peMemo(x); if (m && m.d === req.d) others.push(seqOf(x)); } };
+  const h = await listOf(client, { command: "account_tx", account: owner, limit: 200 }, "transactions", maxPages);
   // outside round (Dec 22): past the read limit (strangers can fill any history), the organization's own chain gives
   // its other escrows for this delivery. Someone else may have released one of them, which only the full history
   // shows, so here a closed one that the organization didn't release itself can't be ruled out (fail closed)
-  let fromChain = false;
-  if (marker) {
+  const fromChain = !h.complete;
+  if (fromChain) {
     let own; try { own = await ownNewestOr(client, owner, "the organization's history is too long to rule out a second escrow for this delivery"); } catch (e) { return { ok: false, reason: e.message }; }
-    fromChain = true; finished.clear(); others.length = 0;
-    for (const t of own) { const x = t.tx_json; if (t.meta.TransactionResult !== "tesSUCCESS") continue;
-      if (x.TransactionType === "EscrowFinish" && x.Owner === owner) finished.add(x.OfferSequence);
-      if (x.TransactionType === "EscrowCreate" && x.Sequence !== sequence) {
-        const m = (x.Memos || []).map(mm => { try { return JSON.parse(xrpl.convertHexToString(mm.Memo.MemoData)); } catch (_) { return null; } }).find(mm => mm && mm.t === "pe");
-        if (m && m.d === req.d) others.push(x.Sequence); } }
-  }
+    for (const t of own) note(t.tx_json, t.meta);
+  } else for (const t of h.items) note(t.tx_json || t.tx || {}, t.meta);
   for (const q of others) {
     if (finished.has(q)) return { ok: false, reason: `delivery ${req.d} was already paid by another escrow (sequence ${q})` };
-    let open = false; try { open = !!(await client.request({ command: "ledger_entry", escrow: { owner, seq: q }, ledger_index: "validated" })).result.node; } catch (_) {}
+    let open = false; try { open = !!(await client.request({ command: "ledger_entry", escrow: { owner, seq: q }, ledger_index: "validated" })).result.node; }
+    // round 85: only "there is no such entry" means closed. A question that failed used to count as closed too
+    catch (e) { if (!/entryNotFound|not ?found/i.test(String(e && e.data && e.data.error) + " " + String(e && e.message))) return { ok: false, reason: `couldn't tell whether another escrow (sequence ${q}) for delivery ${req.d} is still open (fail closed)` }; }
     if (open) return { ok: false, reason: `another open escrow (sequence ${q}) also pays for delivery ${req.d}` };
     if (fromChain) return { ok: false, reason: `another escrow (sequence ${q}) for delivery ${req.d} is closed, and with this history it can't be told whether it was released (fail closed)` };
   }
-  return checkDelivery(client, { deliveryId: req.d, proofIssuer: req.pi, minValue: req.mv, partner: node.Destination, confirm, maxPages, requirePhoto });
+  const v = await checkDelivery(client, { deliveryId: req.d, proofIssuer: req.pi, minValue: req.mv, partner: node.Destination, confirm, maxPages, requirePhoto, ignoreDeliveries });
+  if (!v.ok || payoutLimit === false) return v;
+  let limit; try { limit = typeof payoutLimit === "function" ? await payoutLimit(v.record) : payoutLimit; } catch (e) { return { ok: false, reason: "the payout limit couldn't be worked out: " + e.message }; }
+  if (!limit || typeof limit !== "object" || !(typeof limit.max === "number" && Number.isFinite(limit.max) && limit.max > 0)) return { ok: false, reason: "the payout limit must give an asset and a maximum above zero" };
+  const want = typeof limit.asset === "string" ? limit.asset : assetOf(limit.asset), units = unitsOf(node.Amount);
+  if (assetOf(node.Amount) !== want) return { ok: false, reason: `the escrow holds ${assetOf(node.Amount)}, but the limit for this delivery is in ${want}` };
+  if (!(units > 0 && units <= limit.max)) return { ok: false, reason: `the escrow's amount is over the ${limit.max} this delivery may pay` };
+  return v;
 }
 /** What a delivery PARTNER should run before delivering: are this escrow's terms fair? The organization chooses the
     checkers and the refund date, so it could name its own staff (who never approve) or a refund date that comes before
@@ -271,8 +337,7 @@ export async function checkEscrowDelivery(client, { owner, sequence, confirm, ma
 export async function checkEscrowTerms(client, { owner, sequence, partner, trustedVerifiers, minDaysToDeliver = 14, minAmount }) {
   const problems = [];
   const node = (await client.request({ command: "ledger_entry", escrow: { owner, seq: sequence }, ledger_index: "validated" })).result.node;
-  const create = (await client.request({ command: "tx", transaction: node.PreviousTxnID })).result, c = create && (create.tx_json || create);
-  const req = (c && c.Memos || []).map(m => { try { return JSON.parse(xrpl.convertHexToString(m.Memo.MemoData)); } catch (_) { return null; } }).find(m => m && m.t === "pe");
+  const c = await creationOf(client, node, owner, sequence), req = c ? peMemo(c) : null;
   if (node.Destination !== partner) problems.push("the escrow doesn't pay you");
   if (!req) problems.push("the escrow doesn't state who checks the delivery");
   else {
@@ -282,7 +347,7 @@ export async function checkEscrowTerms(client, { owner, sequence, partner, trust
     if (outside.length < v.length) problems.push(`${v.length - outside.length} of the ${v.length} checkers aren't on your trusted list`);
     if (!(Number.isInteger(req.k) && req.k >= 2 && req.k < uniq.size)) problems.push(`needs ${JSON.stringify(req.k)} of ${uniq.size} different checkers: it must need at least 2 and leave room for one to be absent`);
   }
-  const nowR = Math.floor(Date.now() / 1000) - RIPPLE_EPOCH;
+  const nowR = (await ledgerNow(client)).time;   // the ledger's clock: a slow one here made a short deadline look long
   if (!node.CancelAfter || node.CancelAfter - nowR < minDaysToDeliver * 86400) problems.push(`the organization can take the money back in under ${minDaysToDeliver} days`);
   if (minAmount != null) {   // same asset, then at least the agreed amount (XRP in drops, tokens by currency + issuer)
     // an MPT matches only by its issuance id (it has no currency or issuer, so comparing those would match any MPT)
@@ -312,28 +377,23 @@ export async function secretUsedOnlyHere(client, { owner, sequence, condition, p
   let node = null; try { node = (await client.request({ command: "ledger_entry", escrow: { owner, seq: sequence }, ledger_index: "validated" })).result.node; } catch (_) {}
   if (!node) return "that escrow isn't open on the ledger";
   if (String(node.Condition).toUpperCase() !== condition.toUpperCase()) return "the escrow on the ledger is locked with a different secret than the one this share belongs to";
-  let marker;
-  for (let i = 0; i < pages; i++) { const o = (await client.request({ command: "account_objects", account: owner, type: "escrow", limit: 400, marker, ledger_index: "validated" })).result;
-    for (const e of o.account_objects || []) if (e.index !== node.index && String(e.Condition || "").toUpperCase() === condition.toUpperCase()) return `another open escrow (to ${e.Destination}) uses the same secret: approving would release both`;
-    marker = o.marker; if (!marker) break; }
-  if (marker) return "too many open escrows to check (fail closed)";
-  marker = undefined;
-  for (let i = 0; i < pages; i++) { const h = (await client.request({ command: "account_tx", account: owner, limit: 200, marker })).result;
-    for (const t of h.transactions || []) { const x = t.tx_json || t.tx || {};
-      const same = String(x.Condition || "").toUpperCase() === condition.toUpperCase();
-      if (same && x.TransactionType === "EscrowCreate" && x.Account === owner && x.Sequence !== sequence)
-        return `the organization used this secret on another escrow before (sequence ${x.Sequence}): it may already be exposed`;
-      if (same && (x.TransactionType === "EscrowFinish" || x.TransactionType === "EscrowCancel") && x.Owner === owner && x.OfferSequence !== sequence)
-        return `another of the organization's escrows (sequence ${x.OfferSequence}) with this secret was already ${x.TransactionType === "EscrowFinish" ? "released: the secret is public" : "closed"}`; }
-    marker = h.marker; if (!marker) return null; }
+  return secretUsedElsewhere(client, { owner, condition, sequence, index: node.index, pages });
+}
+/** Has this organization used the secret on any other escrow, open or closed? A reason, or null. */
+async function secretUsedElsewhere(client, { owner, condition, sequence = null, index = null, pages = 50 }) {
+  const is = c => String(c || "").toUpperCase() === condition.toUpperCase();
+  const open = await listOf(client, { command: "account_objects", account: owner, type: "escrow", limit: 400, ledger_index: "validated" }, "account_objects", pages);
+  // (escrows other people made TO this account are listed here too; only its own matter)
+  for (const e of open.items) if ((index == null || e.index !== index) && is(e.Condition)) return `another open escrow (to ${e.Destination}) uses the same secret: approving would release both`;
+  if (!open.complete) return "too many open escrows to check (fail closed)";
+  const h = await listOf(client, { command: "account_tx", account: owner, limit: 200 }, "transactions", pages);
   // outside round (Dec 22): past the read limit (strangers can fill any history), the organization's own chain is
   // read. Any other escrow that used this secret was created by the organization itself, so it's in that chain
-  let own; try { own = await ownNewestOr(client, owner, "the organization's history is too long to check"); } catch (e) { return e.message; }
-  for (const t of own) { const x = t.tx_json;
-    const same = String(x.Condition || "").toUpperCase() === condition.toUpperCase();
-    if (same && x.TransactionType === "EscrowCreate" && x.Sequence !== sequence)
-      return `the organization used this secret on another escrow before (sequence ${x.Sequence}): it may already be exposed`;
-    if (same && (x.TransactionType === "EscrowFinish" || x.TransactionType === "EscrowCancel") && x.Owner === owner && x.OfferSequence !== sequence)
+  let list = h.items; if (!h.complete) try { list = await ownNewestOr(client, owner, "the organization's history is too long to check"); } catch (e) { return e.message; }
+  for (const t of list) { const x = t.tx_json || t.tx || {}; if (!is(x.Condition)) continue;
+    if (x.TransactionType === "EscrowCreate" && x.Account === owner && seqOf(x) !== sequence)
+      return `the organization used this secret on another escrow before (sequence ${seqOf(x)}): it may already be exposed`;
+    if ((x.TransactionType === "EscrowFinish" || x.TransactionType === "EscrowCancel") && x.Owner === owner && x.OfferSequence !== sequence)
       return `another of the organization's escrows (sequence ${x.OfferSequence}) with this secret was already ${x.TransactionType === "EscrowFinish" ? "released: the secret is public" : "closed"}`; }
   return null;
 }
@@ -353,18 +413,15 @@ export async function collectAttestations(client, { owner, sequence, verifiers, 
   if (every) return collectEvery(client, { owner, sequence, verifiers, pages });
   const found = [];
   for (const v of verifiers) {
-    let marker, got = false;
-    for (let i = 0; i < pages && !got; i++) {   // read past any spam sent to the verifier's account
-      const r = await client.request({ command: "account_tx", account: v, limit: 200, marker });
-      for (const t of r.result.transactions || []) {
-        const tx = t.tx_json || t.tx; if (!tx || tx.Account !== v || !tx.Memos) continue;
-        if (t.meta && t.meta.TransactionResult && t.meta.TransactionResult !== "tesSUCCESS") continue;
-        const m = readMemo(tx);
-        if (m && m.t === "pe-ok" && m.o === owner && m.q === sequence && validShare(m)) { found.push({ verifier: v, x: m.x, y: m.y, hash: t.hash || tx.hash }); got = true; break; }
-      }
-      marker = r.result.marker; if (!marker) break;
+    let got = false;   // read past any spam sent to the verifier's account
+    const h = await listOf(client, { command: "account_tx", account: v, limit: 200 }, "transactions", pages);
+    for (const t of h.items) {
+      const tx = t.tx_json || t.tx; if (!tx || tx.Account !== v || !tx.Memos) continue;
+      if (t.meta && t.meta.TransactionResult && t.meta.TransactionResult !== "tesSUCCESS") continue;
+      const m = readMemo(tx);
+      if (m && m.t === "pe-ok" && m.o === owner && m.q === sequence && validShare(m)) { found.push({ verifier: v, x: m.x, y: m.y, hash: t.hash || tx.hash }); got = true; break; }
     }
-    if (!got && marker) {
+    if (!got && !h.complete) {
       // outside round (Dec 22): past the read limit (strangers can fill any history), the checker's own chain is read
       let own = []; try { own = await ownNewestOr(client, v, "history too long"); } catch (_) { /* no approval found: fail closed */ }
       for (const t of own) { const tx = t.tx_json; if (!tx.Memos || t.meta.TransactionResult !== "tesSUCCESS") continue;
@@ -378,17 +435,14 @@ const SHARES_PER_CHECKER = 4;
 async function collectEvery(client, { owner, sequence, verifiers, pages }) {
   const found = [];
   for (const v of verifiers) {
-    const mine = [], seen = new Set(); let marker, complete = false;
+    const mine = [], seen = new Set();
     const take = (tx, hash) => { const m = readMemo(tx);
       if (m && m.t === "pe-ok" && m.o === owner && m.q === sequence && validShare(m) && !seen.has(m.x + ":" + m.y) && mine.length < SHARES_PER_CHECKER) { seen.add(m.x + ":" + m.y); mine.push({ verifier: v, x: m.x, y: m.y, hash }); } };
-    for (let i = 0; i < pages; i++) {
-      const r = await client.request({ command: "account_tx", account: v, limit: 200, marker });
-      for (const t of r.result.transactions || []) {
-        const tx = t.tx_json || t.tx; if (!tx || tx.Account !== v || !tx.Memos) continue;
-        if (t.meta && t.meta.TransactionResult && t.meta.TransactionResult !== "tesSUCCESS") continue;
-        take(tx, t.hash || tx.hash);
-      }
-      marker = r.result.marker; if (!marker) { complete = true; break; }
+    const { items, complete } = await listOf(client, { command: "account_tx", account: v, limit: 200 }, "transactions", pages);
+    for (const t of items) {
+      const tx = t.tx_json || t.tx; if (!tx || tx.Account !== v || !tx.Memos) continue;
+      if (t.meta && t.meta.TransactionResult && t.meta.TransactionResult !== "tesSUCCESS") continue;
+      take(tx, t.hash || tx.hash);
     }
     if (!complete && !mine.length) {
       let own = []; try { own = await ownNewestOr(client, v, "history too long"); } catch (_) { /* no approval found: fail closed */ }

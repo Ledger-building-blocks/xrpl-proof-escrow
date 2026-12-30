@@ -22,8 +22,9 @@ function world({ submit } = {}) {
   const NFT = nftFor(1), NFT2 = nftFor(2);
   const c = {
     autofill: async tx => ({ ...tx, Fee: "12", Sequence: seq++, LastLedgerSequence: 2000 }),
-    request: async q => q.command === "account_nfts" ? { result: { account_nfts: [NFT, NFT2].map(id => ({ NFTokenID: id, NFTokenTaxon: 7001, Issuer: issuer, URI: xrpl.convertStringToHex(JSON.stringify({ pa: partner, s: 0 })) })) } }
+    request: async q => q.command === "account_nfts" ? { result: { account_nfts: [NFT, NFT2].map(id => ({ NFTokenID: id, NFTokenTaxon: 7001, Issuer: issuer, URI: xrpl.convertStringToHex(JSON.stringify({ id: "D-" + id.slice(-2), pa: partner, s: 0 })) })) } }
       : q.command === "account_tx" ? { result: { transactions: paid.filter(t => t.Account === q.account || t.Destination === q.account).map(t => ({ tx_json: t, meta: { TransactionResult: "tesSUCCESS" }, validated: true })) } }
+      : q.command === "ledger" ? { result: { ledger_index: 1990, validated: true, ledger: { ledger_index: 1990, close_time: Math.floor(Date.now() / 1000) - 946684800 } } }
       : (() => { throw new Error("not mocked " + q.command); })(),
     submitAndWait: async blob => { if (submit) { const r = await submit(blob, paid); if (r) return r; } paid.push(xrpl.decode(blob)); return { result: { hash: xrpl.hashes.hashSignedTx(blob), validated: true, meta: { TransactionResult: "tesSUCCESS" } } }; } };
   const opt = () => ({ payoutLimit: { asset: "XRP", max: 1e9 }, proofIssuer: issuer, confirm: async () => true, claims: pgp.ProofClaims ? new pgp.ProofClaims() : undefined });

@@ -18,17 +18,23 @@ export const MAX_FEE_DROPS = 500000;
    asked about this exact transaction. Found there: that result is the answer, whatever the error said (the xrpl
    library reports "LastLedgerSequence passed" without looking the transaction up, and it can have landed in the very
    last ledger it was allowed in). Not found, and a validated ledger is already past its last ledger: it can never
-   apply (e.notApplied). A "tem" refusal is malformed and no server will ever apply it. Anything else is unknown,
+   apply (e.notApplied). Anything else is unknown,
    and says so with the hash to look up. */
 async function afterError(client, hash, lastLedger, e) {
   const look = async () => { try { const t = await client.request({ command: "tx", transaction: hash });
-    if (t && t.result && t.result.validated === true && t.result.meta && typeof t.result.meta.TransactionResult === "string") return { result: { ...t.result, hash } }; } catch (_) {} return null; };
-  const found = await look(); if (found) return found;
+    if (t && t.result && t.result.validated === true && t.result.meta && typeof t.result.meta.TransactionResult === "string") return { result: { ...t.result, hash } }; } catch (x) { if (/txnNotFound/i.test(String(x && x.data && x.data.error) + " " + String(x && x.message))) return null; } return { unsure: true }; };   // a failed lookup is not "not found" (round 85)
+  const found = await look(); if (found && found.result) return found;
+  // "malformed" (tem) is one server's word, and it could have passed the transaction on before saying it. So the answer is
+  // waited for: once the last ledger it was allowed in has gone by (about a minute), the ledger itself says (round 85)
+  const refused = /(^|[^A-Za-z])tem[A-Z_]{3,}\b/.test(String(e.message)), wait = () => typeof client.pause === "function" ? client.pause(3000) : new Promise(r => setTimeout(r, 3000));
   let passed = false;
-  try { const l = await client.request({ command: "ledger", ledger_index: "validated" }), idx = Number(l.result.ledger_index ?? (l.result.ledger && l.result.ledger.ledger_index));
-    passed = l.result.validated === true && Number.isSafeInteger(lastLedger) && Number.isSafeInteger(idx) && idx > lastLedger; } catch (_) {}
-  if (passed) { const late = await look(); if (late) return late; e.notApplied = true; throw e; }
-  if (/(^|[^A-Za-z])tem[A-Z_]{3,}\b/.test(String(e.message))) { e.notApplied = true; throw e; }
+  for (let i = 0; ; i++) {
+    try { const l = await client.request({ command: "ledger", ledger_index: "validated" }), idx = Number(l.result.ledger_index ?? (l.result.ledger && l.result.ledger.ledger_index));
+      passed = l.result.validated === true && Number.isSafeInteger(lastLedger) && Number.isSafeInteger(idx) && idx > lastLedger; } catch (_) { /* can't tell */ }
+    if (passed || !refused || i >= 60) break;
+    await wait();
+  }
+  if (passed) { const late = await look(); if (late && late.result) return late; if (!late) { e.notApplied = true; throw e; } }
   e.unknownOutcome = true; e.hash = hash;
   e.message += ` (transaction ${hash} may or may not have gone through: look it up before retrying)`; throw e;
 }
@@ -124,7 +130,8 @@ export async function readProofHistory(client, account, { maxPages = 50 } = {}) 
       }
       return out;
     }
-    const r = await client.request({ command: "account_tx", account, limit: 200, marker, forward: true, ledger_index_max: -1 });
+    let r; try { r = await client.request({ command: "account_tx", account, limit: 200, marker, forward: true, ledger_index_max: -1 }); }
+    catch (e) { if (e && e.historyTooLong === true) { page = maxPages - 1; continue; } throw e; }   // several servers (ledger-quorum.js) page on their own: same way out
     for (const t of r.result.transactions || []) {
       const tx = t.tx_json || t.tx || {}, meta = t.meta || {};
       if (tx.TransactionType !== "NFTokenMint" || tx.Account !== account || tx.NFTokenTaxon !== TAXON_PROOF || meta.TransactionResult !== "tesSUCCESS") continue;

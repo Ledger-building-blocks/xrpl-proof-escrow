@@ -38,8 +38,8 @@ function world({ nfts = [], hist = {}, open = [], pageSize = 200, moreObjects = 
         return { result: { transactions: all.slice(at, at + pageSize), ...(at + pageSize < all.length ? { marker: String(at + pageSize) } : {}) } }; }
       if (q.command === "account_objects") return { result: { account_objects: open, ...(moreObjects ? { marker: "more" } : {}) } };
       if (q.command === "ledger_entry") { const e = open.find(x => x.Account === q.escrow.owner && x._seq === q.escrow.seq); if (!e) throw new Error("entryNotFound"); return { result: { node: e } }; }
-      if (q.command === "tx") { const t = Object.values(hist).flat().find(x => x.hash === q.transaction); if (!t) throw new Error("txnNotFound"); return { result: { ...t.tx_json, tx_json: t.tx_json, validated: true, meta: t.meta } }; }
-      if (q.command === "ledger") return { result: { validated: true, ledger_index: 1000 } };
+      if (q.command === "tx") { const t = Object.values(hist).flat().find(x => x.hash === q.transaction); if (!t) throw new Error("txnNotFound"); return { result: { ...t.tx_json, tx_json: t.tx_json, hash: t.hash, validated: true, meta: t.meta } }; }
+      if (q.command === "ledger") return { result: { validated: true, ledger_index: 4990, ledger: { ledger_index: 4990, close_time: Math.floor(Date.now() / 1000) - 946684800 } } };
       if (q.command === "account_info") throw Object.assign(new Error("actNotFound"), { data: { error: "actNotFound" } });
       throw new Error("not mocked: " + q.command);
     } };
@@ -156,8 +156,8 @@ await attack("delivery rules", "A proof for a different delivery", async () => !
 
 /* ---------- one delivery, two escrows ---------- */
 const escNode = (seq, cond = d.condition) => ({ LedgerEntryType: "Escrow", Account: org.address, Destination: partner, Amount: "5000000", Condition: cond, PreviousTxnID: "C" + seq, _seq: seq });
-const created = (seq, dlv = "D-1") => ({ tx_json: { TransactionType: "EscrowCreate", Account: org.address, Destination: partner, Sequence: seq, Memos: memo({ t: "pe", d: dlv, pi: issuer, v: VA.slice(0, 3), k: 2, mv: 100 }) }, hash: "C" + seq, ...ok });
-const escrowDeliv = (hist, open) => pe.checkEscrowDelivery(world({ nfts: [nft(good())], hist: { [org.address]: hist }, open }), { owner: org.address, sequence: 2, confirm: async () => true });
+const created = (seq, dlv = "D-1") => ({ tx_json: { TransactionType: "EscrowCreate", Account: org.address, Destination: partner, Sequence: seq, Amount: "5000000", Condition: d.condition, Memos: memo({ t: "pe", d: dlv, pi: issuer, v: VA.slice(0, 3), k: 2, mv: 100 }) }, hash: "C" + seq, ...ok });
+const escrowDeliv = (hist, open) => pe.checkEscrowDelivery(world({ nfts: [nft(good())], hist: { [org.address]: hist }, open }), { owner: org.address, sequence: 2, confirm: async () => true, payoutLimit: false });
 await attack("double dip", "A second escrow for the same delivery, after the first was already released", async () =>
   !no(await escrowDeliv([created(2), { tx_json: { TransactionType: "EscrowFinish", Account: thief, Owner: org.address, OfferSequence: 1 }, ...ok }, created(1)], [escNode(2)]), /already paid by another escrow \(sequence 1\)/));
 await attack("double dip", "Two open escrows for the same delivery", async () => !no(await escrowDeliv([created(2), created(1)], [escNode(2), escNode(1)]), /another open escrow \(sequence 1\) also pays for delivery D-1/));
@@ -200,7 +200,7 @@ await attack("wrong key", "An approval sent by someone else and merely addressed
 
 /* ---------- one secret per escrow, at lock time ---------- */
 await attack("lock", "The release secret is already used on another open escrow", async () => {
-  const c = world({ open: [escNode(4)] }); try { await lock(c); return true; } catch (e) { return !/already used on another open escrow/.test(e.message) || c.sent.length !== 0; } });
+  const c = world({ open: [escNode(4)] }); try { await lock(c); return true; } catch (e) { return !/another open escrow .* uses the same secret/.test(e.message) || c.sent.length !== 0; } });
 await attack("lock", "One checker listed twice", async () => { const c = world(); try { await lock(c, { requirement: { deliveryId: "D-1", proofIssuer: issuer, verifiers: [VA[0], VA[0], VA[1]], k: 2, minValue: 100 } }); return true; } catch (e) { return !/listed only once/.test(e.message); } });
 await control("A fresh secret locks, and the escrow carries the requirement", async () => { const c = world({ open: [escNode(4, d2.condition)] }); await lock(c);
   const t = c.sent[0], m = JSON.parse(xrpl.convertHexToString(t.Memos[0].Memo.MemoData)); return t.TransactionType === "EscrowCreate" && t.Condition === d.condition && t.Destination === partner && m.d === "D-1" && m.k === 2 && m.mv === 100; });
