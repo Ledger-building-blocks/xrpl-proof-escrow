@@ -24,6 +24,8 @@ export function txFields(tx) {
   return o;
 }
 const hashOk = (tx, hash) => { try { return hashes.hashSignedTx(txFields(tx)) === String(hash).toUpperCase(); } catch { return false; } };
+// the start of a paged read: a quorum client reads whole lists on its own, so it has its own way to give only the start
+const startOf = (client, q) => typeof client.firstPage === "function" ? client.firstPage(q) : client.request(q);
 const errText = e => String(e && e.data && e.data.error) + " " + String(e && e.message);
 
 /** The account's own validated transactions up to ledger `upTo` (failed ones too), oldest first, as account_tx-style
@@ -37,7 +39,7 @@ export async function ownTransactions(client, account, upTo, { maxPages = 50, ma
   if (info.result.validated !== true || !d || d.Account !== account || !Number.isSafeInteger(d.Sequence)) throw new Error("the account answer didn't come from a validated ledger");
   if (typeof d.AccountTxnID !== "string" || !HASH.test(d.AccountTxnID)) throw new Error(`${account} doesn't chain its transactions (AccountTxnID as its first transaction): its history can't be read past a flood (fail closed)`);
   // the account's first sequence number, from the transaction that created it (the first entry in its history)
-  const first = await client.request({ command: "account_tx", account, ledger_index_min: -1, ledger_index_max: upTo, forward: true, limit: 1 });
+  const first = await startOf(client, { command: "account_tx", account, ledger_index_min: -1, ledger_index_max: upTo, forward: true, limit: 1 });
   const c = first.result.transactions && first.result.transactions[0];
   const made = c && c.meta && Array.isArray(c.meta.AffectedNodes) && c.meta.AffectedNodes.map(n => n && n.CreatedNode).find(n => n && n.LedgerEntryType === "AccountRoot" && n.NewFields && n.NewFields.Account === account);
   const start = made && (made.NewFields.Sequence ?? (Number.isSafeInteger(c.ledger_index) ? c.ledger_index : undefined));
@@ -53,7 +55,9 @@ export async function ownTransactions(client, account, upTo, { maxPages = 50, ma
 async function firstOwn(client, account, upTo, start, maxPages) {
   let marker;
   for (let i = 0; i < maxPages; i++) {
-    const r = await client.request({ command: "account_tx", account, ledger_index_min: -1, ledger_index_max: upTo, forward: true, limit: 200, marker });
+    const q = { command: "account_tx", account, ledger_index_min: -1, ledger_index_max: upTo, forward: true, limit: 200, marker };
+    if (marker === undefined) delete q.marker;
+    const r = i === 0 ? await startOf(client, q) : await client.request(q);
     for (const e of r.result.transactions || []) {
       const tx = e.tx_json || e.tx, hash = String(e.hash || (tx && tx.hash) || "").toUpperCase();
       if (e.validated !== true || !tx || tx.Account !== account) continue;
@@ -61,7 +65,7 @@ async function firstOwn(client, account, upTo, start, maxPages) {
       checkStart(account, tx, false);
       return { ...e, tx_json: tx, hash, ledger_index: Number(e.ledger_index ?? tx.ledger_index), validated: true };
     }
-    marker = r.result.marker; if (!marker) break;
+    marker = r.result.marker; if (!marker && !(i === 0 && r.result.more)) break;
   }
   throw new Error(`${account}'s first transaction can't be found near the start of its history (fail closed)`);
 }
@@ -69,7 +73,9 @@ async function byPages(client, account, upTo, start, next, maxPages, includeStar
   const own = []; let marker;
   for (let i = 0; ; i++) {
     if (i >= maxPages) return null;
-    const r = await client.request({ command: "account_tx", account, ledger_index_min: -1, ledger_index_max: upTo, forward: true, limit: 200, marker });
+    let r;
+    try { r = await client.request({ command: "account_tx", account, ledger_index_min: -1, ledger_index_max: upTo, forward: true, limit: 200, marker }); }
+    catch (e) { if (e && e.historyTooLong === true) return null; throw e; }   // several servers page on their own (round 9)
     for (const e of r.result.transactions || []) {
       const tx = e.tx_json || e.tx, li = Number(e.ledger_index ?? (tx && tx.ledger_index)), hash = String(e.hash || (tx && tx.hash) || "").toUpperCase();
       if (e.validated !== true || !tx || !e.meta || tx.Account !== account || !(li <= upTo)) continue;
